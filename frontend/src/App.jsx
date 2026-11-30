@@ -20,7 +20,7 @@ export default function App() {
               border: '1px solid #262932',
               borderRadius: '10px',
               fontSize: '0.84rem',
-              fontFamily: 'Inter, sans-serif',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif',
               padding: '10px 14px',
               boxShadow: '0 16px 32px rgba(0, 0, 0, 0.6)',
             },
