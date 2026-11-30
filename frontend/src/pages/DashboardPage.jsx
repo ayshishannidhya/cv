@@ -1,22 +1,58 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  LayoutDashboard, FolderLock, Users, Share2, ShieldCheck, Settings,
+  Search, Bell, LogOut, Plus, Key, Lock, PanelLeftClose, PanelLeftOpen,
+  Menu, ChevronDown, User, CheckCircle2
+} from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { fileAPI } from '../services/api';
-import { decryptFileComplete } from '../crypto/cryptoUtils';
-import Navbar from '../components/Navbar';
-import FileUpload from '../components/FileUpload';
-import FileList from '../components/FileList';
+import { decryptFileComplete, formatFileSize, hasPrivateKey } from '../crypto/cryptoUtils';
+import { loadDemoFiles, saveDemoFiles } from '../config/demoMode';
+import NetworkBackground from '../components/NetworkBackground';
+import FileTable from '../components/FileTable';
+import UploadModal from '../components/UploadModal';
 import ShareModal from '../components/ShareModal';
+import FileDetailsModal from '../components/FileDetailsModal';
+
+const pageVariants = {
+  initial: { opacity: 0, y: 6 },
+  in: { opacity: 1, y: 0 },
+  out: { opacity: 0, y: -6 },
+};
 
 export default function DashboardPage() {
-  const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('my-files');
+  const { user, logout, isDemoSession } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+
   const [myFiles, setMyFiles] = useState([]);
   const [sharedFiles, setSharedFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(null);
-  const [shareFile, setShareFile] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [localKeyPresent, setLocalKeyPresent] = useState(false);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState(null);
+  const [inspectTarget, setInspectTarget] = useState(null);
 
   const loadFiles = useCallback(async () => {
+    if (isDemoSession) {
+      const demo = loadDemoFiles();
+      setMyFiles(demo.myFiles);
+      setSharedFiles(demo.sharedFiles);
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       const [myRes, sharedRes] = await Promise.all([
@@ -27,23 +63,59 @@ export default function DashboardPage() {
       setSharedFiles(sharedRes.data);
     } catch (error) {
       console.error('Failed to load files:', error);
+      toast.error('Unable to reach backend file service');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isDemoSession]);
 
   useEffect(() => {
     loadFiles();
   }, [loadFiles]);
 
+  useEffect(() => {
+    if (user?.username) {
+      hasPrivateKey(user.username).then(setLocalKeyPresent);
+    }
+  }, [user?.username]);
+
+  const handleDemoUpload = (newFile) => {
+    const updatedMy = [newFile, ...myFiles];
+    setMyFiles(updatedMy);
+    saveDemoFiles({ myFiles: updatedMy, sharedFiles });
+  };
+
+  const handleDemoShareChange = (fileId, updatedUsers) => {
+    const updatedMy = myFiles.map((f) =>
+      f.fileId === fileId ? { ...f, sharedWith: updatedUsers } : f
+    );
+    setMyFiles(updatedMy);
+    saveDemoFiles({ myFiles: updatedMy, sharedFiles });
+  };
+
   const handleDownload = async (file) => {
+    if (isDemoSession) {
+      setDownloading(file.fileId);
+      setTimeout(() => {
+        const demoContent = `CloudVault File\nFilename: ${file.originalFilename}\nEncryption: AES-256-GCM + RSA-2048\n`;
+        const blob = new Blob([demoContent], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.originalFilename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setDownloading(null);
+        toast.success(`Downloaded "${file.originalFilename}"`);
+      }, 450);
+      return;
+    }
+
     try {
       setDownloading(file.fileId);
-
-      // Step 1: Download encrypted file from server
       const response = await fileAPI.download(file.fileId);
-
-      // Get encrypted AES key and IV from response headers
       const encryptedAesKey = response.headers['x-encrypted-aes-key'];
       const iv = response.headers['x-iv'];
 
@@ -51,10 +123,12 @@ export default function DashboardPage() {
         throw new Error('Missing encryption headers from server');
       }
 
-      // Step 2: Decrypt file using Web Crypto API (client-side)
-      const decryptedData = await decryptFileComplete(response.data, encryptedAesKey, iv, user.username);
-
-      // Step 3: Trigger download of decrypted file
+      const decryptedData = await decryptFileComplete(
+        response.data,
+        encryptedAesKey,
+        iv,
+        user.username
+      );
       const blob = new Blob([decryptedData]);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -64,21 +138,15 @@ export default function DashboardPage() {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+
+      toast.success(`"${file.originalFilename}" decrypted & downloaded`);
     } catch (error) {
       console.error('Download/Decrypt failed:', error);
-      console.error('Error type:', error?.constructor?.name);
-      console.error('Error name:', error?.name);
-      console.error('Error message:', error?.message);
-      console.error('Error string:', String(error));
-
-      // Try to extract a meaningful error message
-      let errorMsg = 'Unknown error';
+      let errorMsg = 'Download failed';
       if (error.response) {
-        // Server returned an error response
         if (error.response.data instanceof ArrayBuffer) {
           try {
-            const decoder = new TextDecoder('utf-8');
-            const parsed = JSON.parse(decoder.decode(error.response.data));
+            const parsed = JSON.parse(new TextDecoder('utf-8').decode(error.response.data));
             errorMsg = parsed.error || parsed.message || `Server error (${error.response.status})`;
           } catch {
             errorMsg = `Server error (${error.response.status})`;
@@ -87,115 +155,563 @@ export default function DashboardPage() {
           errorMsg = error.response.data?.error || `Server error (${error.response.status})`;
         }
       } else if (error.name === 'OperationError') {
-        errorMsg = 'RSA/AES decryption failed. Your private key may not match. Try registering again on this browser.';
+        errorMsg = 'RSA/AES decryption failed. Check your local private key.';
       } else if (error.message) {
         errorMsg = error.message;
-      } else {
-        errorMsg = String(error);
       }
-
-      alert('Failed to download file: ' + errorMsg);
+      toast.error(errorMsg);
     } finally {
       setDownloading(null);
     }
   };
 
   const handleDelete = async (file) => {
-    if (!confirm(`Delete "${file.originalFilename}"? This cannot be undone.`)) return;
+    if (!confirm(`Delete "${file.originalFilename}"? This action cannot be undone.`)) return;
+
+    if (isDemoSession) {
+      const updatedMy = myFiles.filter((f) => f.fileId !== file.fileId);
+      setMyFiles(updatedMy);
+      saveDemoFiles({ myFiles: updatedMy, sharedFiles });
+      toast.success(`"${file.originalFilename}" deleted`);
+      return;
+    }
 
     try {
       await fileAPI.deleteFile(file.fileId);
+      toast.success(`"${file.originalFilename}" deleted`);
       loadFiles();
     } catch (error) {
-      alert('Failed to delete file: ' + (error.response?.data?.error || error.message));
+      toast.error('Failed to delete: ' + (error.response?.data?.error || error.message));
     }
   };
 
-  const handleUploadSuccess = () => {
-    loadFiles();
+  const handleLogout = () => {
+    logout();
+    toast.success('Signed out');
+    navigate('/login');
   };
 
-  const currentFiles = activeTab === 'my-files' ? myFiles : sharedFiles;
+  const currentPath = location.pathname;
+  const activePage =
+    currentPath === '/my-files'
+      ? 'my-files'
+      : currentPath === '/shared-with-me'
+      ? 'shared-with-me'
+      : currentPath === '/shared-by-me'
+      ? 'shared-by-me'
+      : currentPath === '/security'
+      ? 'security'
+      : currentPath === '/settings'
+      ? 'settings'
+      : 'dashboard';
+
+  const navItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/' },
+    { id: 'my-files', label: 'My Files', icon: FolderLock, path: '/my-files', count: myFiles.length },
+    { id: 'shared-with-me', label: 'Shared with Me', icon: Users, path: '/shared-with-me', count: sharedFiles.length },
+    { id: 'shared-by-me', label: 'Shared by Me', icon: Share2, path: '/shared-by-me' },
+    { id: 'security', label: 'Security Center', icon: ShieldCheck, path: '/security' },
+    { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
+  ];
+
+  const pageLabels = {
+    dashboard: 'Dashboard',
+    'my-files': 'My Files',
+    'shared-with-me': 'Shared with Me',
+    'shared-by-me': 'Shared by Me',
+    security: 'Security Center',
+    settings: 'Settings',
+  };
+
+  const filteredMyFiles = useMemo(
+    () =>
+      myFiles.filter((f) =>
+        (f.originalFilename || '').toLowerCase().includes(searchQuery.toLowerCase())
+      ),
+    [myFiles, searchQuery]
+  );
+
+  const filteredSharedWithMe = useMemo(
+    () =>
+      sharedFiles.filter((f) =>
+        (f.originalFilename || '').toLowerCase().includes(searchQuery.toLowerCase())
+      ),
+    [sharedFiles, searchQuery]
+  );
+
+  const sharedByMeFiles = useMemo(
+    () =>
+      filteredMyFiles.filter((f) =>
+        Array.isArray(f.sharedWith) ? f.sharedWith.length > 0 : f.sharedCount > 0
+      ),
+    [filteredMyFiles]
+  );
+
+  const totalStorageBytes = useMemo(
+    () => myFiles.reduce((acc, f) => acc + (f.fileSize || 0), 0),
+    [myFiles]
+  );
 
   return (
-    <div className="dashboard">
-      <Navbar />
+    <div className="app-layout editorial-dash">
+      <NetworkBackground />
 
-      <main className="dashboard-main">
-        <div className="dashboard-header">
-          <div>
-            <h2>Welcome back, {user?.username}!</h2>
-            <p className="dashboard-subtitle">Your files are encrypted with AES-256-GCM + RSA-2048</p>
+      {/* Left Sidebar */}
+      <aside
+        className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${
+          mobileMenuOpen ? 'mobile-open' : ''
+        }`}
+      >
+        <div className="sidebar-header">
+          <div className="sidebar-logo">
+            {!sidebarCollapsed && <span className="sidebar-logo-text">CloudVault</span>}
           </div>
-          <div className="dashboard-stats">
-            <div className="stat-card">
-              <span className="stat-number">{myFiles.length}</span>
-              <span className="stat-label">My Files</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-number">{sharedFiles.length}</span>
-              <span className="stat-label">Shared</span>
-            </div>
-          </div>
-        </div>
-
-        <FileUpload onUploadSuccess={handleUploadSuccess} />
-
-        <div className="tabs">
           <button
-            className={`tab ${activeTab === 'my-files' ? 'active' : ''}`}
-            onClick={() => setActiveTab('my-files')}
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-            </svg>
-            My Files ({myFiles.length})
-          </button>
-          <button
-            className={`tab ${activeTab === 'shared' ? 'active' : ''}`}
-            onClick={() => setActiveTab('shared')}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <path d="M23 21v-2a4 4 0 00-3-3.87" />
-              <path d="M16 3.13a4 4 0 010 7.75" />
-            </svg>
-            Shared With Me ({sharedFiles.length})
+            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
         </div>
 
-        {loading ? (
-          <div className="loading-container">
-            <div className="loading-spinner"></div>
-            <p>Loading encrypted files...</p>
+        <nav className="sidebar-nav">
+          <div className="sidebar-group">
+            {navItems.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`sidebar-link ${activePage === item.id ? 'active' : ''}`}
+                onClick={() => {
+                  navigate(item.path);
+                  setMobileMenuOpen(false);
+                }}
+                title={sidebarCollapsed ? item.label : undefined}
+              >
+                <item.icon size={16} strokeWidth={1.6} />
+                {!sidebarCollapsed && <span className="sidebar-link-label">{item.label}</span>}
+                {!sidebarCollapsed && typeof item.count === 'number' && item.count > 0 && (
+                  <span className="sidebar-link-count">{item.count}</span>
+                )}
+              </button>
+            ))}
           </div>
-        ) : (
-          <FileList
-            files={currentFiles}
-            title={activeTab === 'my-files' ? 'My Encrypted Files' : 'Files Shared With Me'}
-            emptyMessage={
-              activeTab === 'my-files'
-                ? 'No files yet. Upload your first encrypted file above!'
-                : 'No files have been shared with you yet.'
-            }
-            onDownload={handleDownload}
-            onShare={(file) => setShareFile(file)}
-            onDelete={handleDelete}
-            downloading={downloading}
+
+          <div className="sidebar-divider" />
+
+          <div className="sidebar-group">
+            {navItems.slice(4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`sidebar-link ${activePage === item.id ? 'active' : ''}`}
+                onClick={() => {
+                  navigate(item.path);
+                  setMobileMenuOpen(false);
+                }}
+                title={sidebarCollapsed ? item.label : undefined}
+              >
+                <item.icon size={16} strokeWidth={1.6} />
+                {!sidebarCollapsed && <span className="sidebar-link-label">{item.label}</span>}
+              </button>
+            ))}
+          </div>
+        </nav>
+      </aside>
+
+      {/* Main Content */}
+      <div className={`main-content ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+        {/* Top Header Bar */}
+        <header className="top-bar">
+          <div className="top-bar-left">
+            <button
+              type="button"
+              className="btn-icon mobile-menu-btn"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              aria-label="Toggle navigation"
+            >
+              <Menu size={16} strokeWidth={1.6} />
+            </button>
+            <div className="top-bar-breadcrumb">
+              <span>CloudVault</span>
+              <span className="breadcrumb-sep">/</span>
+              <strong>{pageLabels[activePage]}</strong>
+            </div>
+          </div>
+
+          <div className="top-bar-right">
+            <div className="top-bar-search">
+              <Search size={14} strokeWidth={1.6} />
+              <input
+                type="text"
+                placeholder="Search files..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <span className="kbd-hint">⌘K</span>
+            </div>
+
+            <button
+              type="button"
+              className="btn-primary top-upload-btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Plus size={14} strokeWidth={2.2} />
+              <span>Upload File</span>
+            </button>
+
+            {/* Notifications Dropdown */}
+            <div className="dropdown-container">
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => {
+                  setNotifOpen((o) => !o);
+                  setUserMenuOpen(false);
+                }}
+                aria-label="Notifications"
+              >
+                <Bell size={15} strokeWidth={1.6} />
+              </button>
+              <AnimatePresence>
+                {notifOpen && (
+                  <motion.div
+                    className="dropdown-menu"
+                    initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                    transition={{ duration: 0.14 }}
+                  >
+                    <div className="dropdown-header">
+                      <div className="dropdown-header-title">Notifications</div>
+                      <div className="dropdown-header-sub">Recent activity</div>
+                    </div>
+                    <div style={{ padding: '0.5rem 0.65rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text)' }}>
+                        <CheckCircle2 size={14} style={{ color: 'var(--cream)' }} />
+                        <span>Vault encryption ready</span>
+                      </div>
+                      <p style={{ marginTop: '0.25rem', color: 'var(--text-muted)' }}>
+                        {sharedFiles.length} shared file(s) available in your workspace.
+                      </p>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* User Profile Menu */}
+            <div className="dropdown-container">
+              <button
+                type="button"
+                className="user-menu-trigger"
+                onClick={() => {
+                  setUserMenuOpen((o) => !o);
+                  setNotifOpen(false);
+                }}
+              >
+                <div className="user-avatar" style={{ width: '22px', height: '22px', fontSize: '0.68rem' }}>
+                  {(user?.username || 'U').charAt(0).toUpperCase()}
+                </div>
+                <span className="user-menu-name">{user?.username}</span>
+                <ChevronDown size={13} style={{ color: 'var(--text-muted)' }} />
+              </button>
+
+              <AnimatePresence>
+                {userMenuOpen && (
+                  <motion.div
+                    className="dropdown-menu"
+                    style={{ width: '216px' }}
+                    initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                    transition={{ duration: 0.14 }}
+                  >
+                    <div className="dropdown-header">
+                      <div className="dropdown-header-title">{user?.username}</div>
+                      <div className="dropdown-header-sub">Account</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        navigate('/security');
+                      }}
+                    >
+                      <ShieldCheck size={14} /> Security Center
+                    </button>
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        navigate('/settings');
+                      }}
+                    >
+                      <Settings size={14} /> Settings
+                    </button>
+                    <button
+                      type="button"
+                      className="dropdown-item danger"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={14} /> Sign out
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace Canvas */}
+        <AnimatePresence mode="wait">
+          <motion.main
+            key={activePage}
+            className="dashboard-content"
+            initial="initial"
+            animate="in"
+            exit="out"
+            variants={pageVariants}
+            transition={{ duration: 0.18 }}
+          >
+            {activePage === 'dashboard' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">Workspace</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>{myFiles.length} {myFiles.length === 1 ? 'file' : 'files'}</span>
+                    <span className="summary-dot">·</span>
+                    <span>{sharedFiles.length} shared</span>
+                    <span className="summary-dot">·</span>
+                    <span>{formatFileSize(totalStorageBytes)} of 10 GB used</span>
+                  </div>
+                </div>
+
+                {loading ? (
+                  <div className="loading-container">
+                    <div className="loading-spinner" />
+                    <p>Loading files...</p>
+                  </div>
+                ) : (
+                  <FileTable
+                    files={filteredMyFiles}
+                    title="My Files"
+                    emptyTitle="No files in your vault"
+                    emptyMessage="Upload a file to see it listed here."
+                    onDownload={handleDownload}
+                    onShare={(f) => setShareTarget(f)}
+                    onDelete={handleDelete}
+                    onInspect={(f) => setInspectTarget(f)}
+                    downloading={downloading}
+                  />
+                )}
+              </>
+            )}
+
+            {activePage === 'my-files' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">My Files</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>{myFiles.length} {myFiles.length === 1 ? 'file' : 'files'}</span>
+                    <span className="summary-dot">·</span>
+                    <span>{formatFileSize(totalStorageBytes)} used</span>
+                  </div>
+                </div>
+                <FileTable
+                  files={filteredMyFiles}
+                  title="All Files"
+                  emptyTitle="No files match your filter"
+                  emptyMessage="Upload a new file or clear your search query."
+                  onDownload={handleDownload}
+                  onShare={(f) => setShareTarget(f)}
+                  onDelete={handleDelete}
+                  onInspect={(f) => setInspectTarget(f)}
+                  downloading={downloading}
+                />
+              </>
+            )}
+
+            {activePage === 'shared-with-me' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">Shared with Me</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>{sharedFiles.length} {sharedFiles.length === 1 ? 'file' : 'files'}</span>
+                  </div>
+                </div>
+                <FileTable
+                  files={filteredSharedWithMe}
+                  title="Incoming Files"
+                  emptyTitle="Nothing shared with you yet"
+                  emptyMessage="Files shared with your account will appear here."
+                  onDownload={handleDownload}
+                  onInspect={(f) => setInspectTarget(f)}
+                  downloading={downloading}
+                  showOwnerColumn
+                />
+              </>
+            )}
+
+            {activePage === 'shared-by-me' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">Shared by Me</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>{sharedByMeFiles.length} {sharedByMeFiles.length === 1 ? 'file' : 'files'} shared</span>
+                  </div>
+                </div>
+                <FileTable
+                  files={sharedByMeFiles}
+                  title="Outgoing Shares"
+                  emptyTitle="No outgoing shares"
+                  emptyMessage="Share any file from My Files to manage recipient access here."
+                  onDownload={handleDownload}
+                  onShare={(f) => setShareTarget(f)}
+                  onDelete={handleDelete}
+                  onInspect={(f) => setInspectTarget(f)}
+                  downloading={downloading}
+                />
+              </>
+            )}
+
+            {activePage === 'security' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">Security Center</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>AES-256-GCM · RSA-2048</span>
+                  </div>
+                </div>
+                <div className="panel-grid">
+                  <div className="settings-section">
+                    <h3><Lock size={15} strokeWidth={1.6} /> File Encryption</h3>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Cipher Suite</span>
+                      <span className="settings-row-value">AES-256-GCM</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Key Exchange</span>
+                      <span className="settings-row-value">RSA-2048-OAEP (SHA-256)</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Tag Length</span>
+                      <span className="settings-row-value">128-bit</span>
+                    </div>
+                  </div>
+
+                  <div className="settings-section">
+                    <h3><Key size={15} strokeWidth={1.6} /> Client Key Management</h3>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Key Storage</span>
+                      <span className="settings-row-value">Browser IndexedDB</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Local Private Key</span>
+                      <span className="settings-row-value">
+                        {localKeyPresent ? 'Present' : 'Managed Locally'}
+                      </span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Transport</span>
+                      <span className="settings-row-value">End-to-End</span>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activePage === 'settings' && (
+              <>
+                <div className="workspace-summary-bar">
+                  <h1 className="workspace-heading">Settings</h1>
+                  <div className="workspace-summary-metrics">
+                    <span>{user?.username}</span>
+                  </div>
+                </div>
+
+                <div className="panel-grid">
+                  <div className="settings-section">
+                    <h3><User size={15} strokeWidth={1.6} /> Profile</h3>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Username</span>
+                      <span className="settings-row-value">{user?.username}</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">User ID</span>
+                      <span className="settings-row-value" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>
+                        {user?.userId}
+                      </span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Role</span>
+                      <span className="settings-row-value">Workspace Owner</span>
+                    </div>
+                  </div>
+
+                  <div className="settings-section">
+                    <h3><ShieldCheck size={15} strokeWidth={1.6} /> Preferences</h3>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Theme</span>
+                      <span className="settings-row-value">Obsidian & Cream</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Encryption</span>
+                      <span className="settings-row-value">AES-256-GCM</span>
+                    </div>
+                    <div style={{ paddingTop: '1rem' }}>
+                      <button type="button" className="btn-danger" onClick={handleLogout}>
+                        <LogOut size={15} /> Sign Out of CloudVault
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </motion.main>
+        </AnimatePresence>
+      </div>
+
+      {/* Modals */}
+      <AnimatePresence>
+        {uploadOpen && (
+          <UploadModal
+            onClose={() => setUploadOpen(false)}
+            onUploadSuccess={() => {
+              if (!isDemoSession) loadFiles();
+            }}
+            onDemoUpload={handleDemoUpload}
           />
         )}
-      </main>
+      </AnimatePresence>
 
-      {shareFile && (
-        <ShareModal
-          file={shareFile}
-          onClose={() => {
-            setShareFile(null);
-            loadFiles();
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {shareTarget && (
+          <ShareModal
+            file={shareTarget}
+            onClose={() => {
+              setShareTarget(null);
+              if (!isDemoSession) loadFiles();
+            }}
+            onDemoShareChange={handleDemoShareChange}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {inspectTarget && (
+          <FileDetailsModal
+            file={inspectTarget}
+            onClose={() => setInspectTarget(null)}
+            onDownload={handleDownload}
+            onShare={(f) => setShareTarget(f)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

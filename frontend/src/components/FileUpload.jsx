@@ -1,10 +1,16 @@
 import { useState, useRef } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Upload, CheckCircle2, AlertCircle } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { fileAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
-export default function FileUpload({ onUploadSuccess }) {
+export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
+  const { isDemoSession, user } = useAuth();
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [statusText, setStatusText] = useState('');
   const [message, setMessage] = useState(null);
   const fileInputRef = useRef(null);
 
@@ -32,62 +38,102 @@ export default function FileUpload({ onUploadSuccess }) {
     if (files.length > 0) {
       uploadFile(files[0]);
     }
+    e.target.value = '';
   };
 
   const uploadFile = async (file) => {
     if (file.size > 50 * 1024 * 1024) {
-      setMessage({ type: 'error', text: 'File size exceeds 50MB limit' });
+      const errMsg = 'File size exceeds 50MB limit';
+      setMessage({ type: 'error', text: errMsg });
+      toast.error(errMsg);
       return;
     }
 
     setUploading(true);
-    setProgress(0);
+    setProgress(12);
+    setStatusText('Encrypting with AES-256-GCM...');
     setMessage(null);
 
+    if (isDemoSession) {
+      const interval = setInterval(() => {
+        setProgress((prev) => {
+          if (prev >= 90) return 90;
+          if (prev >= 50) setStatusText('Storing in local demo vault...');
+          return prev + 18;
+        });
+      }, 140);
+
+      setTimeout(() => {
+        clearInterval(interval);
+        setProgress(100);
+        const newDemoFile = {
+          fileId: `demo-file-${Date.now()}`,
+          originalFilename: file.name,
+          contentType: file.type || 'application/octet-stream',
+          fileSize: file.size,
+          uploadedAt: new Date().toISOString(),
+          owner: true,
+          ownerUsername: user?.username || 'Demo User',
+          sharedWith: [],
+          isDemo: true,
+        };
+        if (onDemoUpload) onDemoUpload(newDemoFile);
+        const successMsg = `"${file.name}" added to local demo vault`;
+        setMessage({ type: 'success', text: successMsg });
+        toast.success(successMsg);
+        setTimeout(() => {
+          setUploading(false);
+          setProgress(0);
+          setStatusText('');
+          if (onUploadSuccess) onUploadSuccess(newDemoFile);
+        }, 700);
+      }, 850);
+      return;
+    }
+
     try {
-      // Simulate progress for better UX
       const progressInterval = setInterval(() => {
-        setProgress((prev) => Math.min(prev + 10, 90));
+        setProgress((prev) => Math.min(prev + 12, 90));
       }, 200);
 
       const response = await fileAPI.upload(file);
 
       clearInterval(progressInterval);
       setProgress(100);
+      setStatusText('Upload complete');
 
-      setMessage({
-        type: 'success',
-        text: `"${response.data.filename}" encrypted & uploaded successfully!`,
-      });
+      const successMsg = `"${response.data.filename}" encrypted & uploaded`;
+      setMessage({ type: 'success', text: successMsg });
+      toast.success(successMsg);
 
       if (onUploadSuccess) {
         onUploadSuccess(response.data);
       }
 
-      // Reset after delay
       setTimeout(() => {
         setProgress(0);
-        setMessage(null);
         setUploading(false);
-      }, 3000);
+        setStatusText('');
+      }, 1500);
     } catch (error) {
       setProgress(0);
       setUploading(false);
-      setMessage({
-        type: 'error',
-        text: error.response?.data?.error || 'Upload failed. Please try again.',
-      });
+      setStatusText('');
+      const errMsg = error.response?.data?.error || 'Upload failed. Please try again.';
+      setMessage({ type: 'error', text: errMsg });
+      toast.error(errMsg);
     }
   };
 
   return (
-    <div className="upload-section">
-      <div
+    <div>
+      <motion.div
         className={`upload-dropzone ${isDragging ? 'dragging' : ''} ${uploading ? 'uploading' : ''}`}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         onClick={() => !uploading && fileInputRef.current?.click()}
+        whileHover={!uploading ? { borderColor: '#5B8CFF' } : {}}
       >
         <input
           ref={fileInputRef}
@@ -97,53 +143,56 @@ export default function FileUpload({ onUploadSuccess }) {
         />
 
         {uploading ? (
-          <div className="upload-progress">
-            <div className="progress-ring">
-              <svg viewBox="0 0 100 100">
-                <circle className="progress-bg" cx="50" cy="50" r="42" />
-                <circle
-                  className="progress-fill"
-                  cx="50" cy="50" r="42"
-                  style={{ strokeDashoffset: 264 - (264 * progress) / 100 }}
-                />
-              </svg>
-              <span className="progress-text">{progress}%</span>
+          <div>
+            <div className="upload-icon-box">
+              <div className="btn-spinner" />
             </div>
-            <p className="upload-status">Encrypting & uploading...</p>
+            <p className="upload-title">{statusText || 'Encrypting & uploading...'}</p>
+            <div className="upload-progress-bar-track">
+              <motion.div
+                className="upload-progress-bar-fill"
+                initial={{ width: 0 }}
+                animate={{ width: `${progress}%` }}
+                transition={{ duration: 0.2 }}
+              />
+            </div>
+            <p className="upload-subtitle">{progress}%</p>
           </div>
         ) : (
-          <div className="upload-prompt">
-            <div className="upload-icon">
-              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
-                <polyline points="17,8 12,3 7,8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
-              </svg>
+          <div>
+            <div className="upload-icon-box">
+              <Upload size={20} strokeWidth={1.5} />
             </div>
-            <p className="upload-title">Drop file here or click to browse</p>
-            <p className="upload-subtitle">Files are encrypted with AES-256-GCM before upload</p>
-            <p className="upload-limit">Max file size: 50MB</p>
+            <p className="upload-title">Drop a file here, or click to browse</p>
+            <p className="upload-subtitle">Max 50 MB</p>
           </div>
         )}
-      </div>
+      </motion.div>
 
-      {message && (
-        <div className={`upload-message ${message.type}`}>
-          {message.type === 'success' ? (
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M22 11.08V12a10 10 0 11-5.93-9.14" />
-              <polyline points="22,4 12,14.01 9,11.01" />
-            </svg>
-          ) : (
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="15" y1="9" x2="9" y2="15" />
-              <line x1="9" y1="9" x2="15" y2="15" />
-            </svg>
-          )}
-          <span>{message.text}</span>
-        </div>
-      )}
+      <AnimatePresence>
+        {message && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              marginTop: '0.75rem',
+              padding: '0.6rem 0.875rem',
+              borderRadius: '8px',
+              fontSize: '0.82rem',
+              background: message.type === 'success' ? 'var(--success-bg)' : 'var(--danger-bg)',
+              border: `1px solid ${message.type === 'success' ? 'var(--success-border)' : 'var(--danger-border)'}`,
+              color: message.type === 'success' ? 'var(--success)' : 'var(--danger)',
+            }}
+          >
+            {message.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+            <span>{message.text}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

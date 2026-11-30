@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import { User, Lock, Mail, Shield, ArrowRight } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
 import { generateAndStoreKeyPair } from '../crypto/cryptoUtils';
@@ -12,7 +15,7 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
-  const { login } = useAuth();
+  const { login, loginDemo, demoModeEnabled } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
@@ -26,13 +29,27 @@ export default function RegisterPage() {
 
     setLoading(true);
 
+    if (demoModeEnabled) {
+      try {
+        setStatus('Generating local RSA-2048 key pair...');
+        await generateAndStoreKeyPair(username || 'demo.presenter');
+        loginDemo(username || 'demo.presenter');
+        toast.success('Demo account created locally');
+        navigate('/');
+      } catch (err) {
+        setError(err.message || 'Demo registration failed');
+      } finally {
+        setLoading(false);
+        setStatus('');
+      }
+      return;
+    }
+
     try {
-      // Step 1: Generate RSA-2048 key pair in browser
-      setStatus('Generating RSA-2048 key pair...');
+      setStatus('Generating RSA-2048 key pair in browser...');
       const rsaPublicKey = await generateAndStoreKeyPair(username);
 
-      // Step 2: Register with server (send only public key)
-      setStatus('Creating your secure account...');
+      setStatus('Creating your encrypted account...');
       const response = await authAPI.register({
         username,
         email: email || undefined,
@@ -53,121 +70,138 @@ export default function RegisterPage() {
 
   return (
     <div className="auth-page">
-      <div className="auth-bg-shapes">
-        <div className="shape shape-1"></div>
-        <div className="shape shape-2"></div>
-        <div className="shape shape-3"></div>
+      <div className="auth-ambient">
+        <div className="auth-grid-bg" />
+        <div className="ambient-orb ambient-orb-1" />
+        <div className="ambient-orb ambient-orb-2" />
       </div>
 
-      <div className="auth-card">
-        <div className="auth-header">
-          <div className="auth-logo">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
-              <path d="M2 17l10 5 10-5"/>
-              <path d="M2 12l10 5 10-5"/>
-            </svg>
+      <motion.div
+        className="auth-shell"
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+      >
+        {demoModeEnabled && (
+          <div className="auth-demo-banner">
+            <span className="demo-pill">
+              <span className="demo-dot" />
+              Development Demo
+            </span>
+            <span>Local frontend session active</span>
           </div>
-          <h1>Create Account</h1>
-          <p className="auth-subtitle">Your RSA key pair is generated securely in your browser</p>
+        )}
+
+        <div className="auth-card">
+          <div className="auth-header">
+            <div className="auth-logo-ring">
+              <Shield size={24} strokeWidth={1.8} />
+            </div>
+            <h1>Create your vault</h1>
+            <p className="auth-subtitle">
+              Your RSA-2048 private key is generated and stored in your browser
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="auth-form">
+            <div className="form-group">
+              <label htmlFor="reg-username">Username</label>
+              <div className="input-wrapper">
+                <User size={16} />
+                <input
+                  id="reg-username"
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Choose a username"
+                  required
+                  minLength={3}
+                  disabled={loading}
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="reg-email">Email (optional)</label>
+              <div className="input-wrapper">
+                <Mail size={16} />
+                <input
+                  id="reg-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  disabled={loading}
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="reg-password">Password</label>
+              <div className="input-wrapper">
+                <Lock size={16} />
+                <input
+                  id="reg-password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  required
+                  minLength={6}
+                  disabled={loading}
+                />
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="reg-confirm">Confirm Password</label>
+              <div className="input-wrapper">
+                <Shield size={16} />
+                <input
+                  id="reg-confirm"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  required
+                  disabled={loading}
+                />
+              </div>
+            </div>
+
+            {error && <div className="auth-error">{error}</div>}
+            {status && <div className="auth-status">{status}</div>}
+
+            <motion.button
+              type="submit"
+              className="btn-primary btn-full"
+              disabled={loading}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.99 }}
+            >
+              {loading ? (
+                <div className="btn-spinner" />
+              ) : (
+                <>
+                  <span>Create Secure Account</span>
+                  <ArrowRight size={15} />
+                </>
+              )}
+            </motion.button>
+          </form>
+
+          <div className="auth-footer">
+            <p>
+              Already have an account? <Link to="/login">Sign in</Link>
+            </p>
+          </div>
+
+          <div className="auth-security-note">
+            <Lock size={13} />
+            <span>Private keys never leave your browser</span>
+          </div>
         </div>
-
-        <form onSubmit={handleSubmit} className="auth-form">
-          <div className="form-group">
-            <label htmlFor="reg-username">Username</label>
-            <div className="input-wrapper">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
-              <input
-                id="reg-username"
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Choose a username"
-                required
-                minLength={3}
-                disabled={loading}
-              />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="reg-email">Email (optional)</label>
-            <div className="input-wrapper">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-                <polyline points="22,6 12,13 2,6" />
-              </svg>
-              <input
-                id="reg-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="your@email.com"
-                disabled={loading}
-              />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="reg-password">Password</label>
-            <div className="input-wrapper">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0110 0v4" />
-              </svg>
-              <input
-                id="reg-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                required
-                minLength={6}
-                disabled={loading}
-              />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="reg-confirm">Confirm Password</label>
-            <div className="input-wrapper">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
-              <input
-                id="reg-confirm"
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter your password"
-                required
-                disabled={loading}
-              />
-            </div>
-          </div>
-
-          {error && <div className="auth-error">{error}</div>}
-          {status && <div className="auth-status">{status}</div>}
-
-          <button type="submit" className="btn-primary btn-full" disabled={loading}>
-            {loading ? <div className="btn-spinner"></div> : 'Create Secure Account'}
-          </button>
-        </form>
-
-        <div className="auth-footer">
-          <p>Already have an account? <Link to="/login">Sign in</Link></p>
-        </div>
-
-        <div className="auth-security-badge">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          </svg>
-          Your private key never leaves your browser
-        </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

@@ -1,9 +1,17 @@
 import { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Share2, Lock, X, UserPlus } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { shareAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import RevokeModal from './RevokeModal';
 
-export default function ShareModal({ file, onClose }) {
+export default function ShareModal({ file, onClose, onDemoShareChange }) {
+  const { isDemoSession } = useAuth();
   const [recipientUsername, setRecipientUsername] = useState('');
   const [sharing, setSharing] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState(null);
   const [message, setMessage] = useState(null);
   const [sharedUsers, setSharedUsers] = useState([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
@@ -13,6 +21,12 @@ export default function ShareModal({ file, onClose }) {
   }, [file.fileId]);
 
   const loadSharedUsers = async () => {
+    if (isDemoSession) {
+      setSharedUsers(file.sharedWith || []);
+      setLoadingUsers(false);
+      return;
+    }
+
     try {
       setLoadingUsers(true);
       const response = await shareAPI.getSharedUsers(file.fileId);
@@ -26,126 +40,213 @@ export default function ShareModal({ file, onClose }) {
 
   const handleShare = async (e) => {
     e.preventDefault();
-    if (!recipientUsername.trim()) return;
+    const target = recipientUsername.trim();
+    if (!target) return;
 
     setSharing(true);
     setMessage(null);
 
+    if (isDemoSession) {
+      setTimeout(() => {
+        const exists = sharedUsers.some((u) => u.username.toLowerCase() === target.toLowerCase());
+        if (exists) {
+          setMessage({ type: 'error', text: `Already shared with ${target}` });
+          setSharing(false);
+          return;
+        }
+        const newUser = {
+          userId: `demo-u-${Date.now()}`,
+          username: target,
+          email: `${target}@example.local`,
+        };
+        const updated = [...sharedUsers, newUser];
+        setSharedUsers(updated);
+        if (onDemoShareChange) onDemoShareChange(file.fileId, updated);
+        setMessage({ type: 'success', text: `Shared with ${target} (Demo)` });
+        toast.success(`Shared with ${target}`);
+        setRecipientUsername('');
+        setSharing(false);
+      }, 250);
+      return;
+    }
+
     try {
-      await shareAPI.shareFile(file.fileId, recipientUsername.trim());
-      setMessage({ type: 'success', text: `Shared with ${recipientUsername}!` });
+      await shareAPI.shareFile(file.fileId, target);
+      const msg = `Shared with ${target}`;
+      setMessage({ type: 'success', text: msg });
+      toast.success(msg);
       setRecipientUsername('');
       loadSharedUsers();
     } catch (error) {
-      setMessage({
-        type: 'error',
-        text: error.response?.data?.error || 'Failed to share file',
-      });
+      const errMsg = error.response?.data?.error || 'Failed to share file';
+      setMessage({ type: 'error', text: errMsg });
+      toast.error(errMsg);
     } finally {
       setSharing(false);
     }
   };
 
-  const handleRevoke = async (username) => {
+  const confirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
+
+    if (isDemoSession) {
+      setTimeout(() => {
+        const updated = sharedUsers.filter((u) => u.username !== revokeTarget);
+        setSharedUsers(updated);
+        if (onDemoShareChange) onDemoShareChange(file.fileId, updated);
+        toast.success(`Revoked access for ${revokeTarget}`);
+        setRevokeTarget(null);
+        setRevoking(false);
+      }, 250);
+      return;
+    }
+
     try {
-      await shareAPI.revokeAccess(file.fileId, username);
-      setMessage({ type: 'success', text: `Access revoked for ${username}` });
+      await shareAPI.revokeAccess(file.fileId, revokeTarget);
+      toast.success(`Access revoked for ${revokeTarget}`);
+      setRevokeTarget(null);
       loadSharedUsers();
     } catch (error) {
-      setMessage({
-        type: 'error',
-        text: error.response?.data?.error || 'Failed to revoke access',
-      });
+      const errMsg = error.response?.data?.error || 'Failed to revoke access';
+      setMessage({ type: 'error', text: errMsg });
+      toast.error(errMsg);
+    } finally {
+      setRevoking(false);
     }
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h3>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="18" cy="5" r="3" />
-              <circle cx="6" cy="12" r="3" />
-              <circle cx="18" cy="19" r="3" />
-              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
-            </svg>
-            Share File
-          </h3>
-          <button className="modal-close" onClick={onClose}>×</button>
-        </div>
-
-        <div className="modal-file-info">
-          <span className="modal-filename">{file.originalFilename}</span>
-        </div>
-
-        <form onSubmit={handleShare} className="share-form">
-          <div className="share-input-group">
-            <input
-              type="text"
-              placeholder="Enter recipient's username"
-              value={recipientUsername}
-              onChange={(e) => setRecipientUsername(e.target.value)}
-              disabled={sharing}
-              className="share-input"
-            />
-            <button type="submit" className="btn-primary" disabled={sharing || !recipientUsername.trim()}>
-              {sharing ? (
-                <div className="btn-spinner"></div>
-              ) : (
-                'Share'
-              )}
+    <>
+      <motion.div
+        className="modal-overlay"
+        onClick={onClose}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+      >
+        <motion.div
+          className="modal-content"
+          onClick={(e) => e.stopPropagation()}
+          initial={{ opacity: 0, scale: 0.96, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.96, y: 12 }}
+          transition={{ duration: 0.2 }}
+        >
+          <div className="modal-header">
+            <h3>
+              <Share2 size={18} />
+              Share & Manage Access
+            </h3>
+            <button className="modal-close" onClick={onClose} aria-label="Close">
+              <X size={15} />
             </button>
           </div>
-        </form>
 
-        <div className="share-info-badge">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-            <path d="M7 11V7a5 5 0 0110 0v4" />
-          </svg>
-          Server handles encryption — zero effort for you
-        </div>
-
-        {message && (
-          <div className={`share-message ${message.type}`}>
-            {message.text}
+          <div className="modal-file-info">
+            <Lock size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+            <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {file.originalFilename}
+            </span>
           </div>
-        )}
 
-        <div className="shared-users-section">
-          <h4>Shared With</h4>
-          {loadingUsers ? (
-            <p className="loading-text">Loading...</p>
-          ) : sharedUsers.length === 0 ? (
-            <p className="empty-text">Not shared with anyone yet</p>
-          ) : (
-            <ul className="shared-users-list">
-              {sharedUsers.map((user) => (
-                <li key={user.userId} className="shared-user-item">
-                  <div className="shared-user-info">
-                    <div className="shared-user-avatar">
-                      {user.username.charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <span className="shared-user-name">{user.username}</span>
-                      <span className="shared-user-email">{user.email}</span>
-                    </div>
-                  </div>
-                  <button
-                    className="btn-revoke"
-                    onClick={() => handleRevoke(user.username)}
-                    title="Revoke access"
-                  >
-                    Revoke
-                  </button>
-                </li>
-              ))}
-            </ul>
+          <form onSubmit={handleShare}>
+            <div className="share-input-group">
+              <input
+                type="text"
+                placeholder="Recipient username (e.g. alex.chen)"
+                value={recipientUsername}
+                onChange={(e) => setRecipientUsername(e.target.value)}
+                disabled={sharing}
+                className="share-input"
+              />
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={sharing || !recipientUsername.trim()}
+              >
+                {sharing ? <div className="btn-spinner" /> : <><UserPlus size={15} /> Share</>}
+              </button>
+            </div>
+          </form>
+
+          {message && (
+            <div
+              style={{
+                padding: '0.55rem 0.85rem',
+                borderRadius: '8px',
+                fontSize: '0.8rem',
+                marginBottom: '0.875rem',
+                background: message.type === 'success' ? 'var(--success-bg)' : 'var(--danger-bg)',
+                border: `1px solid ${message.type === 'success' ? 'var(--success-border)' : 'var(--danger-border)'}`,
+                color: message.type === 'success' ? 'var(--success)' : 'var(--danger)',
+              }}
+            >
+              {message.text}
+            </div>
           )}
-        </div>
-      </div>
-    </div>
+
+          <div>
+            <h4
+              style={{
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                color: 'var(--text-muted)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+              }}
+            >
+              People with access ({sharedUsers.length})
+            </h4>
+
+            {loadingUsers ? (
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.6rem' }}>
+                Loading access list...
+              </p>
+            ) : sharedUsers.length === 0 ? (
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
+                Only you currently have access to this encrypted file.
+              </p>
+            ) : (
+              <ul className="shared-users-list">
+                {sharedUsers.map((u) => (
+                  <li key={u.userId || u.username} className="shared-user-item">
+                    <div className="shared-user-info">
+                      <div className="shared-user-avatar">
+                        {u.username.charAt(0).toUpperCase()}
+                      </div>
+                      <div>
+                        <span className="shared-user-name">{u.username}</span>
+                        <span className="shared-user-email">{u.email || 'Authorized recipient'}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      style={{ padding: '0.32rem 0.65rem', fontSize: '0.75rem' }}
+                      onClick={() => setRevokeTarget(u.username)}
+                    >
+                      Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </motion.div>
+      </motion.div>
+
+      <AnimatePresence>
+        {revokeTarget && (
+          <RevokeModal
+            username={revokeTarget}
+            filename={file.originalFilename}
+            loading={revoking}
+            onConfirm={confirmRevoke}
+            onCancel={() => setRevokeTarget(null)}
+          />
+        )}
+      </AnimatePresence>
+    </>
   );
 }

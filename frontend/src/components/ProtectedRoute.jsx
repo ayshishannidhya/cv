@@ -1,5 +1,6 @@
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { Shield } from 'lucide-react';
 
 export default function ProtectedRoute({ children }) {
   const { isAuthenticated, loading } = useAuth();
@@ -7,8 +8,9 @@ export default function ProtectedRoute({ children }) {
   if (loading) {
     return (
       <div className="loading-screen">
-        <div className="loading-spinner"></div>
-        <p>Loading...</p>
+        <Shield size={28} style={{ color: 'var(--primary)' }} />
+        <div className="loading-spinner" />
+        <p>Initializing CloudVault...</p>
       </div>
     );
   }
