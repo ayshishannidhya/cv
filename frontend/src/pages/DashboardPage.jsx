@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -29,9 +29,39 @@ export default function DashboardPage() {
   const location = useLocation();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const sidebarRef = useRef(null);
+  const menuBtnRef = useRef(null);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+
+    const handleOutsideClick = (event) => {
+      const target = event.target;
+      if (sidebarRef.current?.contains(target) || menuBtnRef.current?.contains(target)) {
+        return;
+      }
+      setSidebarOpen(false);
+    };
+
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') {
+        setSidebarOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick, { passive: true });
+    document.addEventListener('keydown', handleEscape);
+
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [sidebarOpen]);
 
   const [myFiles, setMyFiles] = useState([]);
   const [sharedFiles, setSharedFiles] = useState([]);
@@ -258,18 +288,19 @@ export default function DashboardPage() {
     <div className="app-layout editorial-dash">
       <NetworkBackground />
 
-      {mobileMenuOpen && (
+      {sidebarOpen && (
         <div
           className="mobile-sidebar-backdrop"
-          onClick={() => setMobileMenuOpen(false)}
+          onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
         />
       )}
 
       {/* Left Sidebar */}
       <aside
+        ref={sidebarRef}
         className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${
-          mobileMenuOpen ? 'mobile-open' : ''
+          sidebarOpen ? 'open' : ''
         }`}
       >
         <div className="sidebar-header">
@@ -315,7 +346,9 @@ export default function DashboardPage() {
                 className={`sidebar-link ${activePage === item.id ? 'active' : ''}`}
                 onClick={() => {
                   navigate(item.path);
-                  setMobileMenuOpen(false);
+                  if (window.innerWidth <= 768) {
+                    setSidebarOpen(false);
+                  }
                 }}
                 title={sidebarCollapsed ? item.label : undefined}
               >
@@ -338,7 +371,9 @@ export default function DashboardPage() {
                 className={`sidebar-link ${activePage === item.id ? 'active' : ''}`}
                 onClick={() => {
                   navigate(item.path);
-                  setMobileMenuOpen(false);
+                  if (window.innerWidth <= 768) {
+                    setSidebarOpen(false);
+                  }
                 }}
                 title={sidebarCollapsed ? item.label : undefined}
               >
@@ -351,17 +386,23 @@ export default function DashboardPage() {
       </aside>
 
       {/* Main Content */}
-      <div className={`main-content ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      <div
+        className={`main-content ${sidebarOpen ? 'sidebar-open' : ''} ${
+          sidebarCollapsed ? 'sidebar-collapsed' : ''
+        }`}
+      >
         {/* Top Header Bar */}
         <header className="top-bar">
           <div className="top-bar-left">
             <button
+              ref={menuBtnRef}
               type="button"
               className="btn-icon mobile-menu-btn"
-              onClick={() => setMobileMenuOpen((o) => !o)}
+              onClick={() => setSidebarOpen((o) => !o)}
               aria-label="Toggle navigation"
+              aria-expanded={sidebarOpen}
             >
-              <Menu size={16} strokeWidth={1.6} />
+              <Menu size={16} strokeWidth={1.7} />
             </button>
             <div className="top-bar-breadcrumb">
               <span className="breadcrumb-root">CloudVault</span>
