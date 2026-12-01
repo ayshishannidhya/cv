@@ -143,7 +143,7 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
         />
 
         {uploading ? (
-          <div>
+          <div className="upload-prompt-stack">
             <div className="upload-icon-box">
               <div className="btn-spinner" />
             </div>
@@ -159,7 +159,7 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
             <p className="upload-subtitle">{progress}%</p>
           </div>
         ) : (
-          <div>
+          <div className="upload-prompt-stack">
             <div className="upload-icon-box">
               <Upload size={26} strokeWidth={1.7} />
             </div>

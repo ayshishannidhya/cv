@@ -34,6 +34,35 @@ export default function DashboardPage() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const sidebarRef = useRef(null);
   const menuBtnRef = useRef(null);
+  const notifRef = useRef(null);
+  const userMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!notifOpen && !userMenuOpen) return;
+
+    const handlePopoverOutside = (event) => {
+      if (notifOpen && notifRef.current && !notifRef.current.contains(event.target)) {
+        setNotifOpen(false);
+      }
+      if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(event.target)) {
+        setUserMenuOpen(false);
+      }
+    };
+
+    const handlePopoverEscape = (event) => {
+      if (event.key === 'Escape') {
+        setNotifOpen(false);
+        setUserMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePopoverOutside);
+    document.addEventListener('keydown', handlePopoverEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePopoverOutside);
+      document.removeEventListener('keydown', handlePopoverEscape);
+    };
+  }, [notifOpen, userMenuOpen]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -434,7 +463,7 @@ export default function DashboardPage() {
             </button>
 
             {/* Notifications Dropdown */}
-            <div className="dropdown-container">
+            <div className="dropdown-container" ref={notifRef}>
               <button
                 type="button"
                 className="btn-icon"
@@ -474,7 +503,7 @@ export default function DashboardPage() {
             </div>
 
             {/* User Profile Menu */}
-            <div className="dropdown-container">
+            <div className="dropdown-container" ref={userMenuRef}>
               <button
                 type="button"
                 className="user-menu-trigger"
