@@ -59,11 +59,13 @@ export default function DashboardPage() {
         fileAPI.getMyFiles(),
         fileAPI.getSharedWithMe(),
       ]);
-      setMyFiles(myRes.data);
-      setSharedFiles(sharedRes.data);
+      // Guard against non-array responses (e.g. SPA HTML fallback when backend is not hosted)
+      setMyFiles(Array.isArray(myRes?.data) ? myRes.data : []);
+      setSharedFiles(Array.isArray(sharedRes?.data) ? sharedRes.data : []);
     } catch (error) {
       console.error('Failed to load files:', error);
-      toast.error('Unable to reach backend file service');
+      setMyFiles([]);
+      setSharedFiles([]);
     } finally {
       setLoading(false);
     }

@@ -27,6 +27,9 @@ export default function AuthCallbackPage() {
         const result = await handleAuthRedirectCallback(window.location.href);
         if (!active) return;
 
+        // Clean OAuth/PKCE params from the address bar so refreshes don't re-exchange
+        window.history.replaceState({}, document.title, window.location.pathname);
+
         if (result.type === 'recovery') {
           navigate('/reset-password', { replace: true });
           return;
@@ -52,6 +55,7 @@ export default function AuthCallbackPage() {
         }, 1200);
       } catch (err) {
         if (!active) return;
+        window.history.replaceState({}, document.title, window.location.pathname);
         setStatus('error');
         setMessage(err.message || 'Authentication failed, or this link is invalid or expired.');
       }

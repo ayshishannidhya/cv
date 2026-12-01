@@ -91,6 +91,9 @@ export function mapAuthError(error, fallback = 'Authentication request failed. P
   if (msg.includes('rate limit') || msg.includes('too many requests')) {
     return 'Too many attempts. Please wait a moment and try again.';
   }
+  if (msg.includes('bad_oauth_state') || msg.includes('oauth state not found') || msg.includes('state not found or expired')) {
+    return 'Your Google sign-in session expired or was interrupted. Please click Continue with Google to try again.';
+  }
   if (msg.includes('expired') || msg.includes('otp_expired')) {
     return 'This link has expired. Please request a new one.';
   }

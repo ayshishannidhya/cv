@@ -199,56 +199,46 @@ export async function updateUserPassword({ newPassword, confirmPassword }) {
   };
 }
 
+let oauthRequestInFlight = false;
+
 /**
  * Sign in with Google OAuth via Supabase Auth.
- * Redirects to /auth/callback on the current origin (e.g. http://localhost:5173/auth/callback).
+ * Redirects to /auth/callback on the current origin (https://lockmaster-delta.vercel.app/auth/callback in prod).
  */
 export async function signInWithGoogle() {
-  const client = getSupabaseClient();
-  const redirectTo = getEmailVerificationRedirectUrl();
+  if (oauthRequestInFlight) {
+    return null;
+  }
+  oauthRequestInFlight = true;
 
-  // Pre-flight check: verify Google provider is enabled in Supabase before redirecting
   try {
-    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
-    const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-    const settingsRes = await fetch(`${supabaseUrl}/auth/v1/settings`, {
-      headers: { apikey: supabaseAnonKey },
-    });
-    if (settingsRes.ok) {
-      const settings = await settingsRes.json();
-      if (settings?.external && settings.external.google === false) {
-        throw new Error(
-          'Google Sign-In is not enabled in Supabase yet. Enable Google under Authentication → Providers and add your Google Client ID & Secret.'
-        );
-      }
-    }
-  } catch (err) {
-    if (err.message?.includes('not enabled in Supabase')) {
-      throw err;
-    }
-    // Ignore transient pre-flight network error and let signInWithOAuth proceed
-  }
+    const client = getSupabaseClient();
+    const redirectTo = getEmailVerificationRedirectUrl();
 
-  const { data, error } = await client.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo,
-      queryParams: {
-        access_type: 'offline',
-        prompt: 'select_account',
+    const { data, error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: {
+          access_type: 'offline',
+          prompt: 'select_account',
+        },
       },
-    },
-  });
+    });
 
-  if (error) {
-    throw new Error(mapAuthError(error, 'Failed to start Google Sign-In.'));
+    if (error) {
+      throw new Error(mapAuthError(error, 'Failed to start Google Sign-In.'));
+    }
+
+    if (!data?.url) {
+      throw new Error('Google OAuth redirect URL was not returned by Supabase.');
+    }
+
+    return data;
+  } catch (err) {
+    oauthRequestInFlight = false;
+    throw err;
   }
-
-  if (!data?.url) {
-    throw new Error('Google OAuth redirect URL was not returned by Supabase.');
-  }
-
-  return data;
 }
 
 // Cache in-flight PKCE exchanges by code so React StrictMode double-mount never exchanges twice
