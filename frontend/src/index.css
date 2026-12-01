@@ -1079,9 +1079,9 @@ a:hover {
 }
 
 .sidebar-link-count {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(244, 242, 237, 0.68);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1172,38 +1172,56 @@ a:hover {
 .top-bar-search {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  height: 36px;
-  padding: 0 0.75rem;
-  background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  min-width: 240px;
-  transition: border-color 150ms ease, background 150ms ease;
+  gap: 0.6rem;
+  height: 40px;
+  padding: 0 0.65rem 0 0.875rem;
+  background: #101216;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  min-width: 276px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.4);
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.top-bar-search:hover {
+  background: #14171c;
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .top-bar-search:focus-within {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(244, 242, 237, 0.4);
+  background: #14171c;
+  border-color: rgba(223, 217, 206, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 3px rgba(223, 217, 206, 0.08);
 }
 
 .top-bar-search svg {
-  color: var(--text-muted);
+  color: #a19e96;
   flex-shrink: 0;
+  transition: color 160ms ease;
+}
+
+.top-bar-search:focus-within svg {
+  color: #f4f2ed;
 }
 
 .top-bar-search input {
   background: none;
   border: none;
   outline: none;
-  color: var(--text);
+  color: #f4f2ed;
   font-family: var(--font);
-  font-size: 0.82rem;
+  font-size: 0.875rem;
+  font-weight: 500;
   width: 100%;
 }
 
 .top-bar-search input::placeholder {
-  color: var(--text-muted);
+  color: rgba(244, 242, 237, 0.6);
+  font-weight: 500;
 }
 
 .top-upload-btn {
@@ -1235,13 +1253,14 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 0.84rem;
-  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.72);
 }
 
 .top-bar-breadcrumb strong {
-  color: var(--text);
-  font-weight: 500;
+  color: #f4f2ed;
+  font-weight: 600;
 }
 
 .top-bar-right {
@@ -1266,33 +1285,22 @@ a:hover {
   border-color: var(--primary);
 }
 
-.top-bar-search svg {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.top-bar-search input {
-  background: none;
-  border: none;
-  outline: none;
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 0.82rem;
-  width: 100%;
-}
-
-.top-bar-search input::placeholder {
-  color: var(--text-muted);
-}
-
 .kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 0.45rem;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
-  color: var(--text-muted);
-  padding: 0.1rem 0.35rem;
-  border-radius: 4px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #dfd9ce;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
 }
 
 /* Layer 3: Floating Popovers, Dropdowns & Modals */
@@ -1303,16 +1311,24 @@ a:hover {
 .dropdown-menu {
   position: absolute;
   right: 0;
-  top: calc(100% + 8px);
+  top: calc(100% + 10px);
   width: 280px;
-  background: rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: #0d0f13;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  box-shadow: 0 16px 32px -8px rgba(0, 0, 0, 0.85);
-  padding: 0.4rem;
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 20px 40px -12px rgba(0, 0, 0, 0.92);
+  padding: 0.5rem;
   z-index: 9999;
+}
+
+.dropdown-notif-menu {
+  width: 304px;
+}
+
+.dropdown-profile-menu {
+  width: 248px;
 }
 
 .portal-action-menu {
@@ -1321,50 +1337,183 @@ a:hover {
 }
 
 .dropdown-header {
-  padding: 0.5rem 0.65rem;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 0.35rem;
+  padding: 0.45rem 0.55rem 0.6rem;
+}
+
+.dropdown-notif-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 0.45rem;
+}
+
+.dropdown-profile-header {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.5rem 0.55rem 0.65rem;
+}
+
+.dropdown-profile-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.dropdown-profile-meta {
+  flex: 1;
+  min-width: 0;
 }
 
 .dropdown-header-title {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #f4f2ed;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dropdown-header-sub {
-  font-size: 0.72rem;
-  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.65);
+  margin-top: 0.1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dropdown-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 0.35rem 0.25rem;
+}
+
+.dropdown-items-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .dropdown-item {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.7rem;
   width: 100%;
-  padding: 0.5rem 0.65rem;
-  border-radius: var(--radius-xs);
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
   background: transparent;
   border: none;
-  color: var(--text-secondary);
+  color: rgba(244, 242, 237, 0.86);
   font-family: var(--font);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.dropdown-item svg {
+  color: #dfd9ce;
+  flex-shrink: 0;
+  transition: color 150ms ease;
 }
 
 .dropdown-item:hover {
-  background: var(--bg-secondary);
-  color: var(--text);
+  background: rgba(255, 255, 255, 0.065);
+  color: #f4f2ed;
 }
 
 .dropdown-item.danger {
-  color: var(--danger);
+  color: #f08a8a;
+}
+
+.dropdown-item.danger svg {
+  color: #f08a8a;
 }
 
 .dropdown-item.danger:hover {
-  background: var(--danger-bg);
+  background: rgba(229, 115, 115, 0.12);
+  color: #fca5a5;
+}
+
+.notif-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 9999px;
+  background: rgba(223, 217, 206, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #dfd9ce;
+  font-size: 0.7rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.notif-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #dfd9ce;
+}
+
+.notif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notif-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.6rem 0.55rem;
+  border-radius: 8px;
+  transition: background 150ms ease;
+}
+
+.notif-item:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.notif-item-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(223, 217, 206, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #dfd9ce;
+  flex-shrink: 0;
+}
+
+.notif-item-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.notif-item-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #f4f2ed;
+  line-height: 1.35;
+}
+
+.notif-item-desc {
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.7);
+  line-height: 1.45;
 }
 
 .user-menu-trigger {
@@ -1418,13 +1567,14 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.78);
   font-variant-numeric: tabular-nums;
 }
 
 .summary-dot {
-  color: var(--text-muted);
+  color: rgba(244, 242, 237, 0.45);
 }
 
 .hero-section {
@@ -1659,8 +1809,9 @@ a:hover {
   padding: 0.75rem 1.25rem;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   background: transparent;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.74);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1696,15 +1847,15 @@ a:hover {
 }
 
 .table-count {
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: rgba(244, 242, 237, 0.72);
   font-variant-numeric: tabular-nums;
 }
 
 .table-selected-count {
-  font-size: 0.75rem;
-  font-weight: 500;
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--cream);
   font-variant-numeric: tabular-nums;
   margin-left: 0.35rem;
@@ -1725,21 +1876,22 @@ a:hover {
   border-radius: 6px;
   background: transparent;
   border: none;
-  color: var(--text-secondary);
+  color: rgba(244, 242, 237, 0.72);
   font-family: var(--font);
-  font-size: 0.75rem;
-  font-weight: 500;
+  font-size: 0.8125rem;
+  font-weight: 600;
   cursor: pointer;
   transition: color 150ms ease, background 150ms ease;
 }
 
 .filter-pill:hover {
-  color: var(--text);
+  color: #f4f2ed;
 }
 
 .filter-pill.active {
   background: rgba(255, 255, 255, 0.09);
   color: #f4f2ed;
+  font-weight: 600;
 }
 
 .table-toolbar-right {
@@ -1754,9 +1906,10 @@ a:hover {
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
-  color: var(--text-secondary);
+  color: rgba(244, 242, 237, 0.85);
   font-family: var(--font);
-  font-size: 0.76rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
   outline: none;
   cursor: pointer;
 }
@@ -1783,11 +1936,11 @@ a:hover {
 
 .file-table th {
   padding: 0.65rem 1rem;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: rgba(244, 242, 237, 0.55);
+  color: rgba(244, 242, 237, 0.74);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   white-space: nowrap;
 }
@@ -1862,12 +2015,15 @@ a:hover {
 
 .tabular-cell {
   font-variant-numeric: tabular-nums;
-  font-size: 0.82rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.78);
 }
 
 .file-type-text {
-  font-size: 0.8rem;
-  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.74);
 }
 
 .table-actions {
@@ -1939,9 +2095,10 @@ a:hover {
 }
 
 .empty-state p {
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-  max-width: 340px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.76);
+  max-width: 360px;
   line-height: 1.5;
 }
 
@@ -2008,9 +2165,10 @@ a:hover {
 }
 
 .upload-subtitle {
-  font-size: 0.78rem;
+  font-size: 0.84rem;
+  font-weight: 500;
   line-height: 1.4;
-  color: var(--text-secondary);
+  color: rgba(244, 242, 237, 0.74);
 }
 
 .upload-progress-bar-track {
@@ -2037,9 +2195,9 @@ a:hover {
   inset: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2048,17 +2206,22 @@ a:hover {
 }
 
 .modal-content {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 460px;
-  background: rgba(0, 0, 0, 0.82);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0c0e12;
+  opacity: 1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 16px;
   padding: 1.5rem;
   max-height: 90vh;
   overflow-y: auto;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.92);
+}
+
+.upload-modal-glass {
+  background: #0c0e12;
 }
 
 .modal-header {
@@ -2236,14 +2399,15 @@ a:hover {
 }
 
 .settings-row-label {
-  font-size: 0.84rem;
-  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: rgba(244, 242, 237, 0.74);
 }
 
 .settings-row-value {
-  font-size: 0.84rem;
-  font-weight: 500;
-  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #f4f2ed;
 }
 
 .loading-screen,

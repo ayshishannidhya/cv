@@ -1,9 +1,43 @@
 import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Upload, CheckCircle2, AlertCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { fileAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+
+function CloudUploadDropIcon() {
+  return (
+    <svg
+      width="30"
+      height="30"
+      viewBox="0 0 26 26"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <path
+        d="M7.5 18.75H18.4C20.8 18.75 22.75 16.84 22.75 14.48C22.75 12.32 21.11 10.54 19 10.25C18.38 7.12 15.62 4.75 12.3 4.75C8.52 4.75 5.45 7.81 5.45 11.59C5.45 11.74 5.46 11.89 5.47 12.04C4.18 12.61 3.25 13.9 3.25 15.4C3.25 17.25 4.75 18.75 6.6 18.75H7.5Z"
+        stroke="#f4f2ed"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M13 20.5V12.25"
+        stroke="#dfd9ce"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <path
+        d="M10.1 15L13 12.1L15.9 15"
+        stroke="#dfd9ce"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
   const { isDemoSession, user } = useAuth();
@@ -161,7 +195,7 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
         ) : (
           <div className="upload-prompt-stack">
             <div className="upload-icon-box">
-              <Upload size={26} strokeWidth={1.7} />
+              <CloudUploadDropIcon />
             </div>
             <p className="upload-title">Drop a file here, or click to browse</p>
             <p className="upload-subtitle">Max 50 MB</p>

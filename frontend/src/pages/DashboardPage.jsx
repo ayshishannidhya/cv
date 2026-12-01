@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, FolderLock, Users, Share2, ShieldCheck, Settings,
-  Search, Bell, LogOut, Plus, Key, Lock, PanelLeftClose, PanelLeftOpen,
+  Search, Bell, LogOut, Plus, Key, Lock,
   Menu, ChevronDown, User, CheckCircle2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -353,17 +353,8 @@ export default function DashboardPage() {
               <circle cx="13" cy="12.6" r="1.5" fill="#dfd9ce" />
               <path d="M13 14.1V16.5" stroke="#dfd9ce" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
-            {!sidebarCollapsed && <span className="sidebar-logo-text">CloudVault</span>}
+            <span className="sidebar-logo-text">CloudVault</span>
           </div>
-          <button
-            type="button"
-            className="sidebar-collapse-btn"
-            onClick={() => setSidebarCollapsed((c) => !c)}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
         </div>
 
         <nav className="sidebar-nav">
@@ -442,7 +433,7 @@ export default function DashboardPage() {
 
           <div className="top-bar-right">
             <div className="top-bar-search">
-              <Search size={14} strokeWidth={1.6} />
+              <Search size={16} strokeWidth={1.9} />
               <input
                 type="text"
                 placeholder="Search files..."
@@ -478,24 +469,34 @@ export default function DashboardPage() {
               <AnimatePresence>
                 {notifOpen && (
                   <motion.div
-                    className="dropdown-menu"
+                    className="dropdown-menu dropdown-notif-menu"
                     initial={{ opacity: 0, y: -4, scale: 0.98 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -4, scale: 0.98 }}
                     transition={{ duration: 0.14 }}
                   >
-                    <div className="dropdown-header">
-                      <div className="dropdown-header-title">Notifications</div>
-                      <div className="dropdown-header-sub">Recent activity</div>
-                    </div>
-                    <div style={{ padding: '0.5rem 0.65rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text)' }}>
-                        <CheckCircle2 size={14} style={{ color: 'var(--cream)' }} />
-                        <span>Vault encryption ready</span>
+                    <div className="dropdown-header dropdown-notif-header">
+                      <div>
+                        <div className="dropdown-header-title">Notifications</div>
+                        <div className="dropdown-header-sub">Recent activity</div>
                       </div>
-                      <p style={{ marginTop: '0.25rem', color: 'var(--text-muted)' }}>
-                        {sharedFiles.length} shared file(s) available in your workspace.
-                      </p>
+                      <span className="notif-live-badge">
+                        <span className="notif-live-dot" />
+                        Live
+                      </span>
+                    </div>
+                    <div className="notif-list">
+                      <div className="notif-item">
+                        <div className="notif-item-icon">
+                          <CheckCircle2 size={16} strokeWidth={1.8} />
+                        </div>
+                        <div className="notif-item-content">
+                          <div className="notif-item-title">Vault encryption ready</div>
+                          <p className="notif-item-desc">
+                            {sharedFiles.length} shared {sharedFiles.length === 1 ? 'file' : 'files'} available in your workspace.
+                          </p>
+                        </div>
+                      </div>
                     </div>
                   </motion.div>
                 )}
@@ -522,43 +523,56 @@ export default function DashboardPage() {
               <AnimatePresence>
                 {userMenuOpen && (
                   <motion.div
-                    className="dropdown-menu"
-                    style={{ width: '216px' }}
+                    className="dropdown-menu dropdown-profile-menu"
                     initial={{ opacity: 0, y: -4, scale: 0.98 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: -4, scale: 0.98 }}
                     transition={{ duration: 0.14 }}
                   >
-                    <div className="dropdown-header">
-                      <div className="dropdown-header-title">{user?.username}</div>
-                      <div className="dropdown-header-sub">Account</div>
+                    <div className="dropdown-header dropdown-profile-header">
+                      <div className="user-avatar dropdown-profile-avatar">
+                        {(user?.username || 'U').charAt(0).toUpperCase()}
+                      </div>
+                      <div className="dropdown-profile-meta">
+                        <div className="dropdown-header-title">{user?.username}</div>
+                        <div className="dropdown-header-sub">
+                          {user?.email && user.email !== user.username ? user.email : 'Account'}
+                        </div>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      className="dropdown-item"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        navigate('/security');
-                      }}
-                    >
-                      <ShieldCheck size={14} /> Security Center
-                    </button>
-                    <button
-                      type="button"
-                      className="dropdown-item"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        navigate('/settings');
-                      }}
-                    >
-                      <Settings size={14} /> Settings
-                    </button>
+                    <div className="dropdown-divider" />
+                    <div className="dropdown-items-group">
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          navigate('/security');
+                        }}
+                      >
+                        <ShieldCheck size={16} strokeWidth={1.75} />
+                        <span>Security Center</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          navigate('/settings');
+                        }}
+                      >
+                        <Settings size={16} strokeWidth={1.75} />
+                        <span>Settings</span>
+                      </button>
+                    </div>
+                    <div className="dropdown-divider" />
                     <button
                       type="button"
                       className="dropdown-item danger"
                       onClick={handleLogout}
                     >
-                      <LogOut size={14} /> Sign out
+                      <LogOut size={16} strokeWidth={1.75} />
+                      <span>Sign out</span>
                     </button>
                   </motion.div>
                 )}
