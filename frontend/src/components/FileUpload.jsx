@@ -161,7 +161,7 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
         ) : (
           <div>
             <div className="upload-icon-box">
-              <Upload size={20} strokeWidth={1.5} />
+              <Upload size={26} strokeWidth={1.7} />
             </div>
             <p className="upload-title">Drop a file here, or click to browse</p>
             <p className="upload-subtitle">Max 50 MB</p>

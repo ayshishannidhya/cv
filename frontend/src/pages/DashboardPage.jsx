@@ -258,6 +258,14 @@ export default function DashboardPage() {
     <div className="app-layout editorial-dash">
       <NetworkBackground />
 
+      {mobileMenuOpen && (
+        <div
+          className="mobile-sidebar-backdrop"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Left Sidebar */}
       <aside
         className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${
@@ -266,6 +274,25 @@ export default function DashboardPage() {
       >
         <div className="sidebar-header">
           <div className="sidebar-logo">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 26 26"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              style={{ flexShrink: 0 }}
+            >
+              <path
+                d="M7.5 19.25H18.4C20.8 19.25 22.75 17.34 22.75 14.98C22.75 12.82 21.11 11.04 19 10.75C18.38 7.62 15.62 5.25 12.3 5.25C8.52 5.25 5.45 8.31 5.45 12.09C5.45 12.24 5.46 12.39 5.47 12.54C4.18 13.11 3.25 14.4 3.25 15.9C3.25 17.75 4.75 19.25 6.6 19.25H7.5Z"
+                stroke="#f4f2ed"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="13" cy="12.6" r="1.5" fill="#dfd9ce" />
+              <path d="M13 14.1V16.5" stroke="#dfd9ce" strokeWidth="1.75" strokeLinecap="round" />
+            </svg>
             {!sidebarCollapsed && <span className="sidebar-logo-text">CloudVault</span>}
           </div>
           <button
@@ -337,7 +364,7 @@ export default function DashboardPage() {
               <Menu size={16} strokeWidth={1.6} />
             </button>
             <div className="top-bar-breadcrumb">
-              <span>CloudVault</span>
+              <span className="breadcrumb-root">CloudVault</span>
               <span className="breadcrumb-sep">/</span>
               <strong>{pageLabels[activePage]}</strong>
             </div>
@@ -359,9 +386,10 @@ export default function DashboardPage() {
               type="button"
               className="btn-primary top-upload-btn"
               onClick={() => setUploadOpen(true)}
+              aria-label="Upload File"
             >
               <Plus size={14} strokeWidth={2.2} />
-              <span>Upload File</span>
+              <span className="top-upload-label">Upload File</span>
             </button>
 
             {/* Notifications Dropdown */}
@@ -503,11 +531,12 @@ export default function DashboardPage() {
                     files={filteredMyFiles}
                     title="My Files"
                     emptyTitle="No files in your vault"
-                    emptyMessage="Upload a file to see it listed here."
+                    emptyMessage="Click the upload icon above to add your first encrypted file."
                     onDownload={handleDownload}
                     onShare={(f) => setShareTarget(f)}
                     onDelete={handleDelete}
                     onInspect={(f) => setInspectTarget(f)}
+                    onUploadClick={() => setUploadOpen(true)}
                     downloading={downloading}
                   />
                 )}
@@ -528,11 +557,12 @@ export default function DashboardPage() {
                   files={filteredMyFiles}
                   title="All Files"
                   emptyTitle="No files match your filter"
-                  emptyMessage="Upload a new file or clear your search query."
+                  emptyMessage="Click the upload icon above to add a file, or clear your search query."
                   onDownload={handleDownload}
                   onShare={(f) => setShareTarget(f)}
                   onDelete={handleDelete}
                   onInspect={(f) => setInspectTarget(f)}
+                  onUploadClick={() => setUploadOpen(true)}
                   downloading={downloading}
                 />
               </>

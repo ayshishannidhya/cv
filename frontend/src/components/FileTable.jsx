@@ -33,6 +33,41 @@ function formatModifiedDate(dateStr) {
   });
 }
 
+function EmptyVaultUploadIcon() {
+  return (
+    <svg
+      width="68"
+      height="68"
+      viewBox="0 0 64 64"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <path
+        d="M19.5 44.5H45.5C50.7467 44.5 55 40.2467 55 35C55 30.16 51.3812 26.165 46.7 25.575C45.32 18.42 39.035 13 31.5 13C22.9396 13 16 19.9396 16 28.5C16 28.86 16.012 29.217 16.036 29.57C12.56 30.74 10 34.03 10 37.9C10 42.65 13.85 44.5 19.5 44.5Z"
+        stroke="#f4f2ed"
+        strokeOpacity="0.88"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M32 49V29"
+        stroke="#dfd9ce"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M24.5 36L32 28.5L39.5 36"
+        stroke="#dfd9ce"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export default function FileTable({
   files,
   title = 'Files',
@@ -42,6 +77,7 @@ export default function FileTable({
   onShare,
   onDelete,
   onInspect,
+  onUploadClick,
   downloading,
   showOwnerColumn = false,
 }) {
@@ -191,7 +227,22 @@ export default function FileTable({
       <div className="workspace-panel-body">
         {processedFiles.length === 0 ? (
           <div className="empty-state">
-            <FileText size={32} strokeWidth={1.4} />
+            {onUploadClick ? (
+              <button
+                type="button"
+                className="empty-upload-trigger"
+                onClick={onUploadClick}
+                aria-label="Upload File"
+              >
+                <span className="empty-upload-emblem">
+                  <EmptyVaultUploadIcon />
+                </span>
+              </button>
+            ) : (
+              <div className="empty-upload-emblem">
+                <EmptyVaultUploadIcon />
+              </div>
+            )}
             <h4>{emptyTitle}</h4>
             <p>{emptyMessage}</p>
           </div>
@@ -219,9 +270,9 @@ export default function FileTable({
                       Size <ArrowUpDown size={11} strokeWidth={1.5} />
                     </span>
                   </th>
-                  <th>Type</th>
-                  {showOwnerColumn && <th>Shared By</th>}
-                  <th className="sortable" onClick={() => toggleSort('date')}>
+                  <th className="col-type">Type</th>
+                  {showOwnerColumn && <th className="col-owner">Shared By</th>}
+                  <th className="sortable col-modified" onClick={() => toggleSort('date')}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                       Modified <ArrowUpDown size={11} strokeWidth={1.5} />
                     </span>
@@ -251,7 +302,7 @@ export default function FileTable({
                       <td>
                         <div className="file-name-cell">
                           <div className="file-type-icon">
-                            <IconComp size={16} strokeWidth={1.5} />
+                            <IconComp size={18} strokeWidth={1.7} />
                           </div>
                           <span className="file-name-primary" title={file.originalFilename}>
                             {file.originalFilename}
@@ -259,11 +310,11 @@ export default function FileTable({
                         </div>
                       </td>
                       <td className="tabular-cell">{formatFileSize(file.fileSize || 0)}</td>
-                      <td className="file-type-text">{meta.label}</td>
+                      <td className="file-type-text col-type">{meta.label}</td>
                       {showOwnerColumn && (
-                        <td style={{ color: 'var(--text)' }}>{file.ownerUsername || '—'}</td>
+                        <td className="col-owner" style={{ color: 'var(--text)' }}>{file.ownerUsername || '—'}</td>
                       )}
-                      <td className="tabular-cell">{formatModifiedDate(file.uploadedAt)}</td>
+                      <td className="tabular-cell col-modified">{formatModifiedDate(file.uploadedAt)}</td>
                       <td style={{ paddingRight: '1.25rem' }}>
                         <div className="table-actions">
                           <button
@@ -276,7 +327,7 @@ export default function FileTable({
                             {isDownloading ? (
                               <div className="btn-spinner" />
                             ) : (
-                              <Download size={14} strokeWidth={1.5} />
+                              <Download size={15} strokeWidth={1.7} />
                             )}
                           </button>
                           {file.owner && onShare && (
@@ -286,7 +337,7 @@ export default function FileTable({
                               onClick={() => onShare(file)}
                               title="Share & Manage Access"
                             >
-                              <Share2 size={14} strokeWidth={1.5} />
+                              <Share2 size={15} strokeWidth={1.7} />
                             </button>
                           )}
                           <button
@@ -295,7 +346,7 @@ export default function FileTable({
                             onClick={(e) => handleMenuToggle(e, file)}
                             title="More options"
                           >
-                            <MoreHorizontal size={14} strokeWidth={1.5} />
+                            <MoreHorizontal size={15} strokeWidth={1.7} />
                           </button>
                         </div>
                       </td>
