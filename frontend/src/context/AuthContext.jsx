@@ -83,14 +83,19 @@ export function AuthProvider({ children }) {
         setToken(null);
         setUser(null);
         setIsDemoSession(false);
+        setLoading(false);
         return;
       }
-      if (session?.user) {
+      if (
+        (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') &&
+        session?.user
+      ) {
         const mapped = toLockMasterUser(session.user);
         if (mapped?.emailVerified) {
           setToken(session.access_token);
           setUser(mapped);
           setIsDemoSession(false);
+          setLoading(false);
         }
       }
     });

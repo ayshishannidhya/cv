@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { User, Lock, Mail, Shield, ArrowRight } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -17,8 +17,21 @@ export default function RegisterPage() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [verificationSentMsg, setVerificationSentMsg] = useState('');
-  const { login, loginDemo, demoModeEnabled, supabaseEnabled } = useAuth();
+  const { login, loginDemo, demoModeEnabled, supabaseEnabled, isAuthenticated, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+
+  if (authLoading) {
+    return (
+      <div className="loading-screen">
+        <div className="loading-spinner" />
+        <p>Restoring session...</p>
+      </div>
+    );
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/" replace />;
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();

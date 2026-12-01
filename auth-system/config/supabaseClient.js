@@ -12,16 +12,31 @@ export function isSupabaseConfigured() {
   );
 }
 
-export const supabase = isSupabaseConfigured()
-  ? createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-        flowType: 'pkce',
-      },
-    })
-  : null;
+function createSingletonClient() {
+  if (!isSupabaseConfigured()) return null;
+
+  if (typeof globalThis !== 'undefined' && globalThis.__lockmasterSupabase) {
+    return globalThis.__lockmasterSupabase;
+  }
+
+  const client = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      flowType: 'pkce',
+      storage: typeof window !== 'undefined' ? window.localStorage : undefined,
+    },
+  });
+
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__lockmasterSupabase = client;
+  }
+
+  return client;
+}
+
+export const supabase = createSingletonClient();
 
 export function getSupabaseClient() {
   if (!supabase) {

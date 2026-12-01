@@ -15,7 +15,11 @@ import {
  */
 export function toLockMasterUser(supaUser) {
   if (!supaUser) return null;
-  const emailVerified = Boolean(supaUser.email_confirmed_at || supaUser.confirmed_at);
+  const authProvider = supaUser.app_metadata?.provider;
+  const isOAuthUser = Boolean(authProvider && authProvider !== 'email');
+  const emailVerified = Boolean(
+    supaUser.email_confirmed_at || supaUser.confirmed_at || isOAuthUser
+  );
   return {
     userId: supaUser.id,
     email: supaUser.email,
@@ -344,15 +348,15 @@ export async function getVerifiedSession() {
   const { data, error } = await supabase.auth.getSession();
   if (error || !data?.session?.user) return null;
 
-  const user = data.session.user;
-  if (!user.email_confirmed_at && !user.confirmed_at) {
+  const mappedUser = toLockMasterUser(data.session.user);
+  if (!mappedUser?.emailVerified) {
     return null;
   }
 
   return {
     session: data.session,
     token: data.session.access_token,
-    user: toLockMasterUser(user),
+    user: mappedUser,
   };
 }
 

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, Link, useLocation } from 'react-router-dom';
+import { useNavigate, Link, useLocation, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Mail, Lock, ArrowRight, Eye, EyeOff, Check } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -83,7 +83,7 @@ export default function LoginPage() {
   const [infoMessage, setInfoMessage] = useState('');
   const [unverifiedEmail, setUnverifiedEmail] = useState('');
 
-  const { login, loginDemo, demoModeEnabled, supabaseEnabled } = useAuth();
+  const { login, loginDemo, demoModeEnabled, supabaseEnabled, isAuthenticated, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -92,6 +92,19 @@ export default function LoginPage() {
       setInfoMessage(location.state.verifiedMessage);
     }
   }, [location.state]);
+
+  if (authLoading) {
+    return (
+      <div className="loading-screen">
+        <div className="loading-spinner" />
+        <p>Restoring session...</p>
+      </div>
+    );
+  }
+
+  if (isAuthenticated) {
+    return <Navigate to="/" replace />;
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
