@@ -6,6 +6,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
 import { generateAndStoreKeyPair } from '../crypto/cryptoUtils';
+import { registerWithEmail } from '../../../auth-system/services/supabaseAuthService';
 
 export default function RegisterPage() {
   const [username, setUsername] = useState('');
@@ -15,12 +16,14 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
-  const { login, loginDemo, demoModeEnabled } = useAuth();
+  const [verificationSentMsg, setVerificationSentMsg] = useState('');
+  const { login, loginDemo, demoModeEnabled, supabaseEnabled } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setVerificationSentMsg('');
 
     if (password !== confirmPassword) {
       setError('Passwords do not match');
@@ -28,6 +31,31 @@ export default function RegisterPage() {
     }
 
     setLoading(true);
+
+    // Supabase Auth Registration (active when VITE_DEMO_MODE is false and Supabase is configured)
+    if (!demoModeEnabled && supabaseEnabled) {
+      try {
+        setStatus('Generating local RSA-2048 key pair...');
+        await generateAndStoreKeyPair(email.trim().toLowerCase() || username);
+
+        setStatus('Creating account & sending verification link...');
+        const result = await registerWithEmail({
+          name: username,
+          email,
+          password,
+          confirmPassword,
+        });
+
+        setVerificationSentMsg(result.message);
+        toast.success('Verification link sent to your email');
+      } catch (err) {
+        setError(err.message || 'Registration failed');
+      } finally {
+        setLoading(false);
+        setStatus('');
+      }
+      return;
+    }
 
     if (demoModeEnabled) {
       try {
@@ -45,6 +73,7 @@ export default function RegisterPage() {
       return;
     }
 
+    // Legacy Spring Boot Backend Registration (when Supabase is not configured)
     try {
       setStatus('Generating RSA-2048 key pair in browser...');
       const rsaPublicKey = await generateAndStoreKeyPair(username);
@@ -82,16 +111,6 @@ export default function RegisterPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
       >
-        {demoModeEnabled && (
-          <div className="auth-demo-banner">
-            <span className="demo-pill">
-              <span className="demo-dot" />
-              Development Demo
-            </span>
-            <span>Local frontend session active</span>
-          </div>
-        )}
-
         <div className="auth-card">
           <div className="auth-header">
             <div className="auth-logo-ring">
@@ -103,102 +122,107 @@ export default function RegisterPage() {
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="auth-form">
-            <div className="form-group">
-              <label htmlFor="reg-username">Username</label>
-              <div className="input-wrapper">
-                <User size={16} />
-                <input
-                  id="reg-username"
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Choose a username"
-                  required
-                  minLength={3}
-                  disabled={loading}
-                />
-              </div>
+          {verificationSentMsg ? (
+            <div className="auth-form">
+              <div className="auth-status">{verificationSentMsg}</div>
+              <Link to="/login" className="btn-primary btn-full" style={{ textDecoration: 'none' }}>
+                Go to Sign In
+              </Link>
             </div>
-
-            <div className="form-group">
-              <label htmlFor="reg-email">Email (optional)</label>
-              <div className="input-wrapper">
-                <Mail size={16} />
-                <input
-                  id="reg-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@company.com"
-                  disabled={loading}
-                />
+          ) : (
+            <form onSubmit={handleSubmit} className="auth-form">
+              <div className="form-group">
+                <label htmlFor="reg-username">Full Name / Username</label>
+                <div className="input-wrapper">
+                  <User size={16} />
+                  <input
+                    id="reg-username"
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Enter your name"
+                    required
+                    minLength={2}
+                    disabled={loading}
+                  />
+                </div>
               </div>
-            </div>
 
-            <div className="form-group">
-              <label htmlFor="reg-password">Password</label>
-              <div className="input-wrapper">
-                <Lock size={16} />
-                <input
-                  id="reg-password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  required
-                  minLength={6}
-                  disabled={loading}
-                />
+              <div className="form-group">
+                <label htmlFor="reg-email">Email</label>
+                <div className="input-wrapper">
+                  <Mail size={16} />
+                  <input
+                    id="reg-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@company.com"
+                    required={!demoModeEnabled && supabaseEnabled}
+                    disabled={loading}
+                  />
+                </div>
               </div>
-            </div>
 
-            <div className="form-group">
-              <label htmlFor="reg-confirm">Confirm Password</label>
-              <div className="input-wrapper">
-                <Shield size={16} />
-                <input
-                  id="reg-confirm"
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter your password"
-                  required
-                  disabled={loading}
-                />
+              <div className="form-group">
+                <label htmlFor="reg-password">Password</label>
+                <div className="input-wrapper">
+                  <Lock size={16} />
+                  <input
+                    id="reg-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    required
+                    minLength={6}
+                    disabled={loading}
+                  />
+                </div>
               </div>
-            </div>
 
-            {error && <div className="auth-error">{error}</div>}
-            {status && <div className="auth-status">{status}</div>}
+              <div className="form-group">
+                <label htmlFor="reg-confirm">Confirm Password</label>
+                <div className="input-wrapper">
+                  <Shield size={16} />
+                  <input
+                    id="reg-confirm"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your password"
+                    required
+                    disabled={loading}
+                  />
+                </div>
+              </div>
 
-            <motion.button
-              type="submit"
-              className="btn-primary btn-full"
-              disabled={loading}
-              whileHover={{ y: -1 }}
-              whileTap={{ scale: 0.99 }}
-            >
-              {loading ? (
-                <div className="btn-spinner" />
-              ) : (
-                <>
-                  <span>Create Secure Account</span>
-                  <ArrowRight size={15} />
-                </>
-              )}
-            </motion.button>
-          </form>
+              {error && <div className="auth-error">{error}</div>}
+              {status && <div className="auth-status">{status}</div>}
+
+              <motion.button
+                type="submit"
+                className="btn-primary btn-full"
+                disabled={loading}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.99 }}
+              >
+                {loading ? (
+                  <div className="btn-spinner" />
+                ) : (
+                  <>
+                    <span>Create Secure Account</span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </motion.button>
+            </form>
+          )}
 
           <div className="auth-footer">
             <p>
               Already have an account? <Link to="/login">Sign in</Link>
             </p>
-          </div>
-
-          <div className="auth-security-note">
-            <Lock size={13} />
-            <span>Private keys never leave your browser</span>
           </div>
         </div>
       </motion.div>

@@ -1,11 +1,17 @@
-import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Mail, Lock, ArrowRight, Eye, EyeOff, Check } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
 import NetworkBackground from '../components/NetworkBackground';
+import {
+  loginWithEmail,
+  resendVerificationEmail,
+  sendPasswordResetEmail,
+  signInWithGoogle,
+} from '../../../auth-system/services/supabaseAuthService';
 
 function CloudVaultMark({ size = 44 }) {
   return (
@@ -71,16 +77,66 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [forgotMode, setForgotMode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { login, loginDemo, demoModeEnabled } = useAuth();
+  const [infoMessage, setInfoMessage] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
+
+  const { login, loginDemo, demoModeEnabled, supabaseEnabled } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    if (location.state?.verifiedMessage) {
+      setInfoMessage(location.state.verifiedMessage);
+    }
+  }, [location.state]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
+    setInfoMessage('');
+    setUnverifiedEmail('');
 
+    // Forgot Password Flow (Supabase Auth)
+    if (forgotMode) {
+      if (!supabaseEnabled) {
+        setError('Password reset requires Supabase Auth configuration.');
+        setLoading(false);
+        return;
+      }
+      try {
+        const res = await sendPasswordResetEmail(username);
+        setInfoMessage(res.message);
+      } catch (err) {
+        setError(err.message || 'Unable to send reset link.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Supabase Auth Flow (active when VITE_DEMO_MODE is false and Supabase is configured)
+    if (!demoModeEnabled && supabaseEnabled) {
+      try {
+        const result = await loginWithEmail({ email: username, password });
+        login(result.token, result.user);
+        toast.success('Signed in');
+        navigate('/');
+      } catch (err) {
+        setError(err.message || 'Invalid email or password.');
+        if (err.unverified && err.email) {
+          setUnverifiedEmail(err.email);
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Demo Mode Flow (VITE_DEMO_MODE=true)
     if (demoModeEnabled) {
       setTimeout(() => {
         try {
@@ -96,6 +152,7 @@ export default function LoginPage() {
       return;
     }
 
+    // Legacy Spring Boot Backend Auth Fallback (when Supabase is not configured)
     try {
       const response = await authAPI.login({ username, password });
       const { token, username: uname, userId } = response.data;
@@ -103,6 +160,21 @@ export default function LoginPage() {
       navigate('/');
     } catch (err) {
       setError(err.response?.data?.error || 'Invalid credentials or server unavailable.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedEmail) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await resendVerificationEmail(unverifiedEmail);
+      setInfoMessage(res.message);
+      setUnverifiedEmail('');
+    } catch (err) {
+      setError(err.message || 'Failed to resend verification email.');
     } finally {
       setLoading(false);
     }
@@ -118,6 +190,39 @@ export default function LoginPage() {
       navigate('/');
       setLoading(false);
     }, 250);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setInfoMessage('');
+
+    // Real Supabase Google OAuth when Supabase is configured and Demo Mode is off
+    if (supabaseEnabled && !demoModeEnabled) {
+      setLoading(true);
+      try {
+        await signInWithGoogle();
+        // Browser will redirect to Google; reset loading if still on page after 8s
+        setTimeout(() => setLoading(false), 8000);
+      } catch (err) {
+        setError(err.message || 'Google Sign-In failed. Please try again.');
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Demo Mode fallback when VITE_DEMO_MODE=true
+    if (demoModeEnabled) {
+      setLoading(true);
+      setTimeout(() => {
+        loginDemo(username || 'google.user');
+        toast.success('Signed in with Google (Demo)');
+        navigate('/');
+        setLoading(false);
+      }, 250);
+      return;
+    }
+
+    setError('Google Sign-In requires Supabase configuration (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).');
   };
 
   const handleSocialDemo = (provider) => {
@@ -149,7 +254,7 @@ export default function LoginPage() {
           <div className="auth-mark-floating">
             <CloudVaultMark size={44} />
           </div>
-          <h1>CloudVault</h1>
+          <h1>{forgotMode ? 'Reset Password' : 'CloudVault'}</h1>
         </div>
 
         <form onSubmit={handleSubmit} className="auth-form">
@@ -163,57 +268,81 @@ export default function LoginPage() {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="employee@company.com"
-                required={!demoModeEnabled}
+                required={!demoModeEnabled || forgotMode}
                 disabled={loading}
                 autoComplete="username"
               />
             </div>
           </div>
 
-          <div className="form-group">
-            <label htmlFor="login-password">Password</label>
-            <div className="input-wrapper input-unboxed">
-              <Lock size={14} strokeWidth={1.5} />
-              <input
-                id="login-password"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                required={!demoModeEnabled}
-                disabled={loading}
-                autoComplete="current-password"
-              />
-              <button
-                type="button"
-                className="input-visibility-btn"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                tabIndex={-1}
-              >
-                {showPassword ? (
-                  <EyeOff size={14} strokeWidth={1.5} />
-                ) : (
-                  <Eye size={14} strokeWidth={1.5} />
-                )}
-              </button>
-            </div>
-          </div>
+          {!forgotMode && (
+            <>
+              <div className="form-group">
+                <div className="form-label-row">
+                  <label htmlFor="login-password">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotMode(true);
+                      setError('');
+                      setInfoMessage('');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'rgba(232, 226, 213, 0.72)',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="input-wrapper input-unboxed">
+                  <Lock size={14} strokeWidth={1.5} />
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    required={!demoModeEnabled}
+                    disabled={loading}
+                    autoComplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    className="input-visibility-btn"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    tabIndex={-1}
+                  >
+                    {showPassword ? (
+                      <EyeOff size={14} strokeWidth={1.5} />
+                    ) : (
+                      <Eye size={14} strokeWidth={1.5} />
+                    )}
+                  </button>
+                </div>
+              </div>
 
-          <div className="auth-options-row">
-            <label className="checkbox-label checkbox-mono">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="sr-only-checkbox"
-              />
-              <span className={`custom-checkbox ${rememberMe ? 'checked' : ''}`} aria-hidden="true">
-                {rememberMe && <Check size={10} strokeWidth={2.4} />}
-              </span>
-              <span>Remember me</span>
-            </label>
-          </div>
+              <div className="auth-options-row">
+                <label className="checkbox-label checkbox-mono">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="sr-only-checkbox"
+                  />
+                  <span className={`custom-checkbox ${rememberMe ? 'checked' : ''}`} aria-hidden="true">
+                    {rememberMe && <Check size={10} strokeWidth={2.4} />}
+                  </span>
+                  <span>Remember me</span>
+                </label>
+              </div>
+            </>
+          )}
 
           {error && (
             <motion.div
@@ -221,7 +350,35 @@ export default function LoginPage() {
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
             >
-              {error}
+              <div>{error}</div>
+              {unverifiedEmail && (
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  style={{
+                    marginTop: '0.5rem',
+                    background: 'none',
+                    border: 'none',
+                    color: '#f5f2eb',
+                    textDecoration: 'underline',
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  Resend verification link
+                </button>
+              )}
+            </motion.div>
+          )}
+
+          {infoMessage && (
+            <motion.div
+              className="auth-status"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+            >
+              {infoMessage}
             </motion.div>
           )}
 
@@ -233,6 +390,11 @@ export default function LoginPage() {
           >
             {loading ? (
               <div className="btn-spinner-dark" />
+            ) : forgotMode ? (
+              <>
+                <span>Send Reset Link</span>
+                <ArrowRight size={15} />
+              </>
             ) : (
               <>
                 <span>{demoModeEnabled ? 'Sign In (Demo Mode)' : 'Sign In'}</span>
@@ -240,43 +402,62 @@ export default function LoginPage() {
               </>
             )}
           </motion.button>
-        </form>
 
-        <div className="auth-divider">or</div>
-
-        <div className="auth-social-stack">
-          <button
-            type="button"
-            className="btn-social-auth btn-full"
-            onClick={() => handleSocialDemo('Google')}
-            disabled={loading}
-          >
-            <GoogleIcon />
-            <span>Continue with Google</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-social-auth btn-full"
-            onClick={() => handleSocialDemo('Apple')}
-            disabled={loading}
-          >
-            <AppleIcon />
-            <span>Continue with Apple</span>
-          </button>
-
-          {demoModeEnabled && (
-            <motion.button
+          {forgotMode && (
+            <button
               type="button"
               className="btn-cream-secondary btn-full"
-              onClick={handleQuickDemo}
+              onClick={() => {
+                setForgotMode(false);
+                setError('');
+                setInfoMessage('');
+              }}
               disabled={loading}
-              whileTap={{ scale: 0.99 }}
             >
-              <span>Enter Demo Workspace</span>
-            </motion.button>
+              Back to Sign In
+            </button>
           )}
-        </div>
+        </form>
+
+        {!forgotMode && (
+          <>
+            <div className="auth-divider">or</div>
+
+            <div className="auth-social-stack">
+              <button
+                type="button"
+                className="btn-social-auth btn-full"
+                onClick={handleGoogleSignIn}
+                disabled={loading}
+              >
+                <GoogleIcon />
+                <span>Continue with Google</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-social-auth btn-full"
+                onClick={() => handleSocialDemo('Apple')}
+                disabled={loading}
+              >
+                <AppleIcon />
+                <span>Continue with Apple</span>
+              </button>
+
+              {demoModeEnabled && (
+                <motion.button
+                  type="button"
+                  className="btn-cream-secondary btn-full"
+                  onClick={handleQuickDemo}
+                  disabled={loading}
+                  whileTap={{ scale: 0.99 }}
+                >
+                  <span>Enter Demo Workspace</span>
+                </motion.button>
+              )}
+            </div>
+          </>
+        )}
 
         <div className="auth-footer auth-footer-unboxed">
           <p>
