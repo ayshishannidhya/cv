@@ -4,7 +4,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 
 import jakarta.annotation.PostConstruct;
-import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -25,6 +24,7 @@ public class ServerKeyConfig {
     private String keystorePath;
 
     private KeyPair serverKeyPair;
+    private Path keyDirectory;
 
     /**
      * On application startup, load or generate the server's RSA-2048 key pair.
@@ -35,10 +35,11 @@ public class ServerKeyConfig {
         if (keyDir == null) {
             keyDir = Paths.get("./keystore");
         }
-        Files.createDirectories(keyDir);
+        keyDirectory = keyDir.toAbsolutePath().normalize();
+        Files.createDirectories(keyDirectory);
 
-        Path publicKeyFile = keyDir.resolve("server_public.key");
-        Path privateKeyFile = keyDir.resolve("server_private.key");
+        Path publicKeyFile = keyDirectory.resolve("server_public.key");
+        Path privateKeyFile = keyDirectory.resolve("server_private.key");
 
         if (Files.exists(publicKeyFile) && Files.exists(privateKeyFile)) {
             loadExistingKeyPair(publicKeyFile, privateKeyFile);
@@ -86,6 +87,10 @@ public class ServerKeyConfig {
         Files.writeString(privateKeyFile, privateKeyBase64);
 
         System.out.println("Generated new server RSA-2048 key pair.");
+    }
+
+    public Path getKeyDirectory() {
+        return keyDirectory;
     }
 
     public PublicKey getServerPublicKey() {

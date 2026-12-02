@@ -3,6 +3,7 @@ package com.cloudsecurity.controller;
 import com.cloudsecurity.dto.FileMetadataDto;
 import com.cloudsecurity.dto.FileUploadResponse;
 import com.cloudsecurity.service.FileStorageService;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -62,22 +63,21 @@ public class FileController {
      * The client will decrypt using their RSA private key → AES key → file.
      */
     @GetMapping("/download/{fileId}")
-    public ResponseEntity<byte[]> downloadFile(
-            @PathVariable Long fileId,
-            Authentication auth) throws Exception {
-
+    public void downloadFile(@PathVariable Long fileId, Authentication auth,
+                             HttpServletResponse response) throws Exception {
         Long userId = (Long) auth.getPrincipal();
-        FileStorageService.DownloadResult result = fileStorageService.downloadFile(fileId, userId);
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + result.getFilename() + "\"")
-                .header("X-Encrypted-AES-Key", result.getEncryptedAesKey())
-                .header("X-IV", result.getIv())
-                .header("X-Original-Filename", result.getFilename())
-                .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
-                        "X-Encrypted-AES-Key, X-IV, X-Original-Filename")
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .body(result.getEncryptedData());
+        try (FileStorageService.DownloadResult result = fileStorageService.downloadFile(fileId, userId)) {
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + result.filename() + "\"");
+            response.setHeader("X-Encrypted-AES-Key", result.encryptedAesKey());
+            response.setHeader("X-IV", result.iv());
+            response.setHeader("X-Original-Filename", result.filename());
+            response.setHeader("X-Integrity-Status", result.integrityStatus());
+            response.setHeader(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "X-Encrypted-AES-Key, X-IV, X-Original-Filename, X-Integrity-Status");
+            response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+            response.setContentLengthLong(result.encryptedSize());
+            result.writeTo(response.getOutputStream());
+        }
     }
 
     /**

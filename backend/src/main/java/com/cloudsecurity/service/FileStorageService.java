@@ -2,42 +2,49 @@ package com.cloudsecurity.service;
 
 import com.cloudsecurity.dto.FileMetadataDto;
 import com.cloudsecurity.dto.FileUploadResponse;
+import com.cloudsecurity.exception.FileIntegrityException;
 import com.cloudsecurity.model.EncryptedFile;
 import com.cloudsecurity.model.FileKeyEntry;
+import com.cloudsecurity.model.MerkleMetadata;
 import com.cloudsecurity.model.User;
 import com.cloudsecurity.repository.EncryptedFileRepository;
 import com.cloudsecurity.repository.FileKeyEntryRepository;
 import com.cloudsecurity.repository.UserRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.crypto.SecretKey;
-import java.io.File;
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * File Storage Service — handles encrypted file upload, download, and listing.
- *
- * Upload flow:
- * 1. Generate random AES-256 key + IV
- * 2. Encrypt file bytes with AES-256-GCM
- * 3. Encrypt AES key with owner's RSA public key → OWNER key entry
- * 4. Encrypt AES key with server's RSA public key → SERVER key entry
- * 5. Save encrypted file to disk, metadata + key entries to database
- */
+/** Handles encrypted file storage and verifies new ciphertext before serving it. */
 @Service
 public class FileStorageService {
 
-    @Value("${file.upload-dir}")
-    private String uploadDir;
+    private static final Logger LOG = LoggerFactory.getLogger(FileStorageService.class);
 
+    private final Path uploadDir;
+    private final int chunkSize;
+    private final FileIntegrityService integrityService;
     private final CryptoService cryptoService;
     private final KeyManagementService keyManagementService;
     private final EncryptedFileRepository fileRepository;
@@ -48,99 +55,147 @@ public class FileStorageService {
                               KeyManagementService keyManagementService,
                               EncryptedFileRepository fileRepository,
                               FileKeyEntryRepository keyEntryRepository,
-                              UserRepository userRepository) {
+                              UserRepository userRepository,
+                              FileIntegrityService integrityService,
+                              @Value("${file.upload-dir}") String uploadDir,
+                              @Value("${file.integrity.chunk-size}") int chunkSize) {
+        if (chunkSize < 1 || chunkSize > MerkleTree.MAX_CHUNK_SIZE) {
+            throw new IllegalArgumentException("file.integrity.chunk-size must be between 1 and 16777216 bytes");
+        }
         this.cryptoService = cryptoService;
         this.keyManagementService = keyManagementService;
         this.fileRepository = fileRepository;
         this.keyEntryRepository = keyEntryRepository;
         this.userRepository = userRepository;
+        this.integrityService = integrityService;
+        this.uploadDir = Paths.get(uploadDir);
+        this.chunkSize = chunkSize;
     }
 
-    /**
-     * Upload and encrypt a file.
-     */
+    @Transactional(rollbackFor = Exception.class)
     public FileUploadResponse uploadFile(MultipartFile file, Long userId) throws Exception {
-        // Get user's RSA public key
         User owner = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("User not found"));
-
-        // Step 1: Generate random AES key and IV
         SecretKey aesKey = cryptoService.generateAESKey();
+        String ownerEncryptedKey = keyManagementService.wrapKeyForUser(aesKey, owner.getRsaPublicKey());
+        String serverEncryptedKey = keyManagementService.wrapKeyForServer(aesKey);
         byte[] iv = cryptoService.generateIV();
 
-        // Step 2: Encrypt file data with AES-256-GCM
-        byte[] plainData = file.getBytes();
-        byte[] encryptedData = cryptoService.encryptFileAES(plainData, aesKey, iv);
+        String storedFilename = FileIntegrityService.STORAGE_PREFIX + UUID.randomUUID();
+        Files.createDirectories(uploadDir);
+        Path filePath = uploadDir.resolve(storedFilename);
+        MerkleTree.Result tree;
+        try (OutputStream stored = Files.newOutputStream(filePath, StandardOpenOption.CREATE_NEW)) {
+            deleteOnRollback(filePath);
+            try (InputStream plaintext = new BufferedInputStream(file.getInputStream());
+                 InputStream ciphertext = cryptoService.encryptFileAES(plaintext, aesKey, iv)) {
+                tree = MerkleTree.copyAndHash(ciphertext, stored, chunkSize);
+            }
+        }
 
-        // Step 3: Save encrypted file to disk
-        String storedFilename = UUID.randomUUID().toString();
-        Path uploadPath = Paths.get(uploadDir);
-        Files.createDirectories(uploadPath);
-        Path filePath = uploadPath.resolve(storedFilename);
-        Files.write(filePath, encryptedData);
-
-        // Step 4: Save file metadata to database
+        long plaintextSize = tree.byteCount() - CryptoService.GCM_TAG_BYTES;
+        if (plaintextSize < 0 || plaintextSize != file.getSize()) {
+            throw new IOException("Upload size changed while reading the file");
+        }
         String ivBase64 = cryptoService.encodeIV(iv);
         EncryptedFile encryptedFile = new EncryptedFile(
                 file.getOriginalFilename(),
                 storedFilename,
-                file.getSize(),
+                plaintextSize,
                 file.getContentType() != null ? file.getContentType() : "application/octet-stream",
                 ivBase64,
                 userId
         );
+        encryptedFile.setMerkleMetadata(new MerkleMetadata(FileIntegrityService.VERSION,
+                MerkleTree.HASH_ALGORITHM, chunkSize, tree.chunkCount(), tree.root()));
         encryptedFile = fileRepository.save(encryptedFile);
+        Long fileId = encryptedFile.getId();
 
-        // Step 5: Encrypt AES key for owner (using owner's RSA public key)
-        String ownerEncryptedKey = keyManagementService.wrapKeyForUser(aesKey, owner.getRsaPublicKey());
-        keyEntryRepository.save(new FileKeyEntry(
-                encryptedFile.getId(), userId, ownerEncryptedKey, FileKeyEntry.KeyType.OWNER
-        ));
+        keyEntryRepository.save(new FileKeyEntry(fileId, userId, ownerEncryptedKey, FileKeyEntry.KeyType.OWNER));
+        keyEntryRepository.save(new FileKeyEntry(fileId, userId, serverEncryptedKey, FileKeyEntry.KeyType.SERVER));
+        deleteOnRollback(integrityService.signAndStoreReceipt(encryptedFile));
 
-        // Step 6: Encrypt AES key for server (using server's RSA public key)
-        String serverEncryptedKey = keyManagementService.wrapKeyForServer(aesKey);
-        keyEntryRepository.save(new FileKeyEntry(
-                encryptedFile.getId(), userId, serverEncryptedKey, FileKeyEntry.KeyType.SERVER
-        ));
-
-        return new FileUploadResponse(
-                encryptedFile.getId(),
-                file.getOriginalFilename(),
-                file.getSize(),
-                ownerEncryptedKey,
-                ivBase64,
-                "File uploaded and encrypted successfully"
-        );
+        return new FileUploadResponse(fileId, file.getOriginalFilename(), plaintextSize, ownerEncryptedKey,
+                ivBase64, "File uploaded and encrypted successfully");
     }
 
-    /**
-     * Download an encrypted file (returns encrypted bytes + user's encrypted AES key).
-     */
     public DownloadResult downloadFile(Long fileId, Long userId) throws Exception {
-        // Get file metadata
-        EncryptedFile encFile = fileRepository.findById(fileId)
+        EncryptedFile file = fileRepository.findById(fileId)
                 .orElseThrow(() -> new RuntimeException("File not found"));
-
-        // Determine key type based on whether user is owner or shared recipient
-        FileKeyEntry.KeyType keyType = encFile.getOwnerId().equals(userId)
-                ? FileKeyEntry.KeyType.OWNER
-                : FileKeyEntry.KeyType.SHARED;
-
-        // Get user's encrypted AES key
+        FileKeyEntry.KeyType keyType = file.getOwnerId().equals(userId)
+                ? FileKeyEntry.KeyType.OWNER : FileKeyEntry.KeyType.SHARED;
         FileKeyEntry keyEntry = keyEntryRepository.findByFileIdAndUserIdAndKeyType(fileId, userId, keyType)
                 .orElseThrow(() -> new RuntimeException("Access denied: no key found for this user"));
 
-        // Read encrypted file from disk
-        Path filePath = Paths.get(uploadDir).resolve(encFile.getStoredFilename());
-        byte[] encryptedData = Files.readAllBytes(filePath);
+        MerkleMetadata metadata = integrityService.authenticatedMetadata(file);
+        long plaintextSize = file.getFileSize();
+        if (plaintextSize < 0 || plaintextSize > Long.MAX_VALUE - CryptoService.GCM_TAG_BYTES) {
+            throw new FileIntegrityException();
+        }
+        long expectedSize = plaintextSize + CryptoService.GCM_TAG_BYTES;
+        Path filePath = uploadDir.resolve(file.getStoredFilename());
 
-        return new DownloadResult(
-                encryptedData,
-                encFile.getOriginalFilename(),
-                encFile.getContentType(),
-                keyEntry.getEncryptedAesKey(),
-                encFile.getIv()
-        );
+        // Keep the verified bytes on a single private handle until the response has finished.
+        Path temporary = Files.createTempFile("cloudvault-download-", ".tmp");
+        SeekableByteChannel snapshot = null;
+        try {
+            snapshot = Files.newByteChannel(temporary, StandardOpenOption.READ, StandardOpenOption.WRITE,
+                    StandardOpenOption.DELETE_ON_CLOSE);
+            copyVerifiedCiphertext(filePath, expectedSize, metadata, snapshot);
+            snapshot.position(0);
+            return new DownloadResult(snapshot, expectedSize, file.getOriginalFilename(),
+                    keyEntry.getEncryptedAesKey(), file.getIv(), metadata == null ? "legacy-unverified" : "verified");
+        } catch (IOException | RuntimeException exception) {
+            try {
+                if (snapshot != null) {
+                    snapshot.close();
+                }
+                Files.deleteIfExists(temporary);
+            } catch (IOException cleanupFailure) {
+                exception.addSuppressed(cleanupFailure);
+            }
+            throw exception;
+        }
+    }
+
+    private void copyVerifiedCiphertext(Path path, long expectedSize, MerkleMetadata metadata,
+                                        SeekableByteChannel snapshot) throws IOException {
+        // Check length before reading and then check again against the exact bytes copied.
+        try (SeekableByteChannel stored = Files.newByteChannel(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (stored.size() != expectedSize) {
+                throw new FileIntegrityException();
+            }
+            InputStream ciphertext = Channels.newInputStream(stored);
+            OutputStream copy = Channels.newOutputStream(snapshot);
+            if (metadata == null) {
+                if (ciphertext.transferTo(copy) != expectedSize) {
+                    throw new FileIntegrityException();
+                }
+                return;
+            }
+            MerkleTree.Result tree = MerkleTree.copyAndHash(ciphertext, copy, metadata.chunkSize(), expectedSize);
+            if (tree.byteCount() != expectedSize || tree.chunkCount() != metadata.chunkCount()
+                    || !tree.root().equals(metadata.root())) {
+                throw new FileIntegrityException();
+            }
+        } catch (NoSuchFileException missingCiphertext) {
+            throw new FileIntegrityException(missingCiphertext);
+        }
+    }
+
+    private void deleteOnRollback(Path path) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (IOException failure) {
+                        LOG.warn("Could not remove file after upload rollback: {}", path, failure);
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -205,7 +260,7 @@ public class FileStorageService {
     /**
      * Delete a file (owner only).
      */
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional
     public void deleteFile(Long fileId, Long userId) throws IOException {
         EncryptedFile encFile = fileRepository.findById(fileId)
                 .orElseThrow(() -> new RuntimeException("File not found"));
@@ -214,8 +269,12 @@ public class FileStorageService {
             throw new RuntimeException("Only the file owner can delete this file");
         }
 
-        // Delete encrypted file from disk
-        Path filePath = Paths.get(uploadDir).resolve(encFile.getStoredFilename());
+        // Owners can still delete a file that fails verification.
+        String storedFilename = encFile.getStoredFilename();
+        if (!FileIntegrityService.isStorageLocator(storedFilename)) {
+            throw new FileIntegrityException();
+        }
+        Path filePath = uploadDir.resolve(storedFilename);
         Files.deleteIfExists(filePath);
 
         // Delete all key entries
@@ -225,29 +284,16 @@ public class FileStorageService {
         fileRepository.deleteById(fileId);
     }
 
-    /**
-     * Inner class for download result.
-     */
-    public static class DownloadResult {
-        private final byte[] encryptedData;
-        private final String filename;
-        private final String contentType;
-        private final String encryptedAesKey;
-        private final String iv;
+    public record DownloadResult(SeekableByteChannel snapshot, long encryptedSize, String filename,
+                                 String encryptedAesKey, String iv, String integrityStatus) implements AutoCloseable {
 
-        public DownloadResult(byte[] encryptedData, String filename, String contentType,
-                              String encryptedAesKey, String iv) {
-            this.encryptedData = encryptedData;
-            this.filename = filename;
-            this.contentType = contentType;
-            this.encryptedAesKey = encryptedAesKey;
-            this.iv = iv;
+        public void writeTo(OutputStream output) throws IOException {
+            Channels.newInputStream(snapshot).transferTo(output);
         }
 
-        public byte[] getEncryptedData() { return encryptedData; }
-        public String getFilename() { return filename; }
-        public String getContentType() { return contentType; }
-        public String getEncryptedAesKey() { return encryptedAesKey; }
-        public String getIv() { return iv; }
+        @Override
+        public void close() throws IOException {
+            snapshot.close();
+        }
     }
 }

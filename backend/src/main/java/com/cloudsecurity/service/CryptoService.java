@@ -3,11 +3,13 @@ package com.cloudsecurity.service;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Cipher;
+import javax.crypto.CipherInputStream;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.InputStream;
 import java.security.*;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -26,7 +28,8 @@ public class CryptoService {
     private static final String AES_ALGORITHM = "AES";
     private static final String AES_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int AES_KEY_SIZE = 256;      // bits
-    private static final int GCM_TAG_LENGTH = 128;    // bits
+    static final int GCM_TAG_BYTES = 16;
+    private static final int GCM_TAG_LENGTH = GCM_TAG_BYTES * Byte.SIZE;
     private static final int GCM_IV_LENGTH = 12;      // bytes (96 bits, recommended for GCM)
 
     private static final String RSA_ALGORITHM = "RSA";
@@ -67,10 +70,17 @@ public class CryptoService {
      * @return Encrypted bytes (ciphertext + GCM authentication tag)
      */
     public byte[] encryptFileAES(byte[] plainData, SecretKey aesKey, byte[] iv) throws Exception {
+        return fileEncryptionCipher(aesKey, iv).doFinal(plainData);
+    }
+
+    public InputStream encryptFileAES(InputStream plainData, SecretKey aesKey, byte[] iv) throws Exception {
+        return new CipherInputStream(plainData, fileEncryptionCipher(aesKey, iv));
+    }
+
+    private Cipher fileEncryptionCipher(SecretKey aesKey, byte[] iv) throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_TRANSFORMATION);
-        GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH, iv);
-        cipher.init(Cipher.ENCRYPT_MODE, aesKey, gcmSpec);
-        return cipher.doFinal(plainData);
+        cipher.init(Cipher.ENCRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
+        return cipher;
     }
 
     /**

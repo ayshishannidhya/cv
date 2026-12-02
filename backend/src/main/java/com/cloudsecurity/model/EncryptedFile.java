@@ -32,6 +32,9 @@ public class EncryptedFile {
     @Column(nullable = false)
     private LocalDateTime uploadedAt;
 
+    @Embedded
+    private MerkleMetadata merkleMetadata;
+
     public EncryptedFile() {}
 
     public EncryptedFile(String originalFilename, String storedFilename, Long fileSize,
@@ -53,6 +56,9 @@ public class EncryptedFile {
     }
 
     // Getters and Setters
+    public MerkleMetadata getMerkleMetadata() { return merkleMetadata; }
+    public void setMerkleMetadata(MerkleMetadata merkleMetadata) { this.merkleMetadata = merkleMetadata; }
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
 
