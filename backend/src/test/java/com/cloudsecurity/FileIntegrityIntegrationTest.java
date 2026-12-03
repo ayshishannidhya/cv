@@ -46,6 +46,7 @@ import java.util.Random;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -61,13 +62,14 @@ class FileIntegrityIntegrationTest {
     private static final int CHUNK_SIZE = 256;
     private static final String STATUS_HEADER = "X-Integrity-Status";
     private static final String DOWNLOAD = "/api/files/download/{id}";
+    private static final String INTEGRITY = "/api/files/{id}/integrity";
 
     @TempDir
     static Path directory;
 
     @DynamicPropertySource
     static void configureBackend(DynamicPropertyRegistry properties) {
-        properties.add("spring.datasource.url", () -> "jdbc:h2:mem:merkle-tests;DB_CLOSE_DELAY=-1");
+        IntegrationDatabase.configure(properties, "merkle-tests");
         properties.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
         properties.add("spring.h2.console.enabled", () -> false);
         properties.add("file.upload-dir", () -> directory.resolve("uploads").toString());
@@ -127,6 +129,46 @@ class FileIntegrityIntegrationTest {
         EncryptedFile file = upload(plaintext);
         assertThat(file.getMerkleMetadata().chunkCount()).isEqualTo((length + 16L + CHUNK_SIZE - 1) / CHUNK_SIZE);
         assertThat(download(file, owner, "verified")).isEqualTo(plaintext);
+    }
+
+    @Test
+    void verifiesStoredCiphertextWithoutTransferringFileOrKeysAndEnforcesSharing() throws Exception {
+        EncryptedFile file = upload(data(CHUNK_SIZE * 2 + 19));
+        Account recipient = createAccount(generateUserKeyPair());
+        byte[] grant = json.writeValueAsBytes(Map.of(
+                "fileId", file.getId(), "recipientUsername", recipient.username()));
+
+        mvc.perform(get(INTEGRITY, file.getId())).andExpect(status().isUnauthorized());
+        mvc.perform(get(INTEGRITY, file.getId()).header(HttpHeaders.AUTHORIZATION, recipient.authorization()))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.root").doesNotExist());
+        mvc.perform(get(INTEGRITY, file.getId()).header(HttpHeaders.AUTHORIZATION, owner.authorization()))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_DISPOSITION))
+                .andExpect(header().doesNotExist("X-Encrypted-AES-Key"))
+                .andExpect(jsonPath("$.status").value("verified"))
+                .andExpect(jsonPath("$.root").value(file.getMerkleMetadata().root()))
+                .andExpect(jsonPath("$.chunkCount").value(3));
+
+        mvc.perform(post("/api/share").header(HttpHeaders.AUTHORIZATION, owner.authorization())
+                        .contentType(MediaType.APPLICATION_JSON).content(grant))
+                .andExpect(status().isOk());
+        mvc.perform(get(INTEGRITY, file.getId()).header(HttpHeaders.AUTHORIZATION, recipient.authorization()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("verified"));
+        mvc.perform(delete("/api/share").header(HttpHeaders.AUTHORIZATION, owner.authorization())
+                        .contentType(MediaType.APPLICATION_JSON).content(grant))
+                .andExpect(status().isOk());
+        mvc.perform(get(INTEGRITY, file.getId()).header(HttpHeaders.AUTHORIZATION, recipient.authorization()))
+                .andExpect(status().isForbidden());
+
+        byte[] modified = Files.readAllBytes(blob(file));
+        modified[CHUNK_SIZE + 1] ^= 1;
+        Files.write(blob(file), modified);
+        mvc.perform(get(INTEGRITY, file.getId()).header(HttpHeaders.AUTHORIZATION, owner.authorization()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("File integrity verification failed"))
+                .andExpect(jsonPath("$.root").doesNotExist());
     }
 
     @ParameterizedTest
@@ -223,6 +265,10 @@ class FileIntegrityIntegrationTest {
                 keyManagement.wrapKeyForUser(aesKey, owner.publicKey()), FileKeyEntry.KeyType.OWNER));
 
         assertThat(files.findById(legacy.getId()).orElseThrow().getMerkleMetadata()).isNull();
+        mvc.perform(get(INTEGRITY, legacy.getId()).header(HttpHeaders.AUTHORIZATION, owner.authorization()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("legacy-unverified"))
+                .andExpect(jsonPath("$.root").doesNotExist());
         assertThat(download(legacy, owner, "legacy-unverified")).containsExactly(plaintext);
     }
 

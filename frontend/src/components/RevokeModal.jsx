@@ -24,14 +24,14 @@ export default function RevokeModal({ username, filename, onConfirm, onCancel, l
             <AlertTriangle size={18} style={{ color: 'var(--danger)' }} />
             Revoke Access
           </h3>
-          <button className="modal-close" onClick={onCancel} aria-label="Close">
+          <button className="modal-close" onClick={onCancel} aria-label="Close" disabled={loading}>
             <X size={15} />
           </button>
         </div>
 
         <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
           Are you sure you want to revoke <strong style={{ color: 'var(--text)' }}>{username}</strong>&apos;s
-          access to <strong style={{ color: 'var(--text)' }}>{filename}</strong>? They will no longer be able to decrypt or download this file.
+          access to <strong style={{ color: 'var(--text)' }}>{filename}</strong>? This blocks future downloads from CloudVault. They may keep copies they already downloaded.
         </p>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>

@@ -17,7 +17,7 @@ public class AuthRequest {
     @Email(message = "Invalid email format")
     private String email;
 
-    // RSA public key from browser (Base64 SPKI format) — required during registration
+    // Optional public key for compatibility with older clients
     private String rsaPublicKey;
 
     public AuthRequest() {}

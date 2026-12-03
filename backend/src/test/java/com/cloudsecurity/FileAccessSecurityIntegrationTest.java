@@ -114,7 +114,12 @@ class FileAccessSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
 
-        mvc.perform(shareRequest(post(SHARE), owner, fileId, recipient)).andExpect(status().isOk());
+        mvc.perform(shareRequest(post(SHARE), owner, fileId, recipient).accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("File shared successfully with " + recipient.username()));
+        mvc.perform(authenticate(get(MY_FILES), owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].sharedCount").value(1));
         mvc.perform(authenticate(get(SHARED_FILES), recipient))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -125,7 +130,12 @@ class FileAccessSecurityIntegrationTest {
         assertThat(crypto.decryptFileAES(shared.getContentAsByteArray(), unwrap(shared, recipient), iv(shared)))
                 .isEqualTo(plaintext);
 
-        mvc.perform(shareRequest(delete(SHARE), owner, fileId, recipient)).andExpect(status().isOk());
+        mvc.perform(shareRequest(delete(SHARE), owner, fileId, recipient).accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Access revoked for " + recipient.username()));
+        mvc.perform(authenticate(get(MY_FILES), owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].sharedCount").value(0));
         mvc.perform(authenticate(get(SHARED_FILES), recipient))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));

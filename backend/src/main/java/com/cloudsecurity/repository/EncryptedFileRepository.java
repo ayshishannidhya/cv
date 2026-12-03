@@ -8,5 +8,6 @@ import java.util.List;
 
 @Repository
 public interface EncryptedFileRepository extends JpaRepository<EncryptedFile, Long> {
+    boolean existsByIdAndOwnerId(Long id, Long ownerId);
     List<EncryptedFile> findByOwnerIdOrderByUploadedAtDesc(Long ownerId);
 }

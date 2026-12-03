@@ -1,4 +1,7 @@
 import { createContext, useContext, useState, useEffect } from 'react';
+import { clearLocalSession, restoreLocalSession, saveLocalSession } from '../services/localSession';
+import { researchFiles } from '../services/api';
+import { lockIdentity } from '../crypto/clientCrypto';
 import { isDemoModeEnabled, DEMO_SESSION_KEY, createDemoUserSession } from '../config/demoMode';
 import { isSupabaseConfigured } from '../../../auth-system/config/supabaseClient';
 import {
@@ -26,6 +29,7 @@ export function AuthProvider({ children }) {
         try {
           const supaSession = await getVerifiedSession();
           if (mounted && supaSession) {
+            clearLocalSession();
             setToken(supaSession.token);
             setUser(supaSession.user);
             setIsDemoSession(false);
@@ -56,20 +60,11 @@ export function AuthProvider({ children }) {
         }
       }
 
-      // 3. Restore real backend JWT session from localStorage
-      const savedToken = localStorage.getItem('jwt_token');
-      const savedUser = localStorage.getItem('user');
-      if (savedToken && savedUser) {
-        try {
-          if (mounted) {
-            setToken(savedToken);
-            setUser(JSON.parse(savedUser));
-            setIsDemoSession(false);
-          }
-        } catch {
-          localStorage.removeItem('jwt_token');
-          localStorage.removeItem('user');
-        }
+      const backendSession = restoreLocalSession();
+      if (mounted && backendSession) {
+        setToken(backendSession.token);
+        setUser(backendSession.user);
+        setIsDemoSession(false);
       }
 
       if (mounted) setLoading(false);
@@ -80,6 +75,7 @@ export function AuthProvider({ children }) {
     const unsubscribe = subscribeToAuthChanges((event, session) => {
       if (!mounted) return;
       if (event === 'SIGNED_OUT') {
+        lockIdentity();
         setToken(null);
         setUser(null);
         setIsDemoSession(false);
@@ -92,6 +88,7 @@ export function AuthProvider({ children }) {
       ) {
         const mapped = toLockMasterUser(session.user);
         if (mapped?.emailVerified) {
+          clearLocalSession();
           setToken(session.access_token);
           setUser(mapped);
           setIsDemoSession(false);
@@ -106,20 +103,32 @@ export function AuthProvider({ children }) {
     };
   }, [supabaseEnabled]);
 
-  const login = (tokenValue, userData) => {
-    if (userData?.provider !== 'supabase') {
-      localStorage.setItem('jwt_token', tokenValue);
-      localStorage.setItem('user', JSON.stringify(userData));
+  const login = async (tokenValue, userData, password) => {
+    lockIdentity();
+    let keyVaultError;
+    if (userData?.provider === 'supabase') {
+      clearLocalSession();
+    } else {
+      saveLocalSession(tokenValue, userData);
+      if (password) {
+        try {
+          await researchFiles.prepareIdentity(userData.username, password);
+        } catch (error) {
+          keyVaultError = error.response?.data?.error || error.message;
+        }
+      }
     }
     setToken(tokenValue);
     setUser(userData);
     setIsDemoSession(false);
+    return keyVaultError;
   };
 
   const loginDemo = (usernameInput) => {
     if (!isDemoModeEnabled()) {
       throw new Error('Demo mode is disabled.');
     }
+    lockIdentity();
     const session = createDemoUserSession(usernameInput);
     sessionStorage.setItem(DEMO_SESSION_KEY, JSON.stringify(session));
     setToken(session.token);
@@ -129,8 +138,8 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
-    localStorage.removeItem('jwt_token');
-    localStorage.removeItem('user');
+    lockIdentity();
+    clearLocalSession();
     sessionStorage.removeItem(DEMO_SESSION_KEY);
     await logoutSession();
     setToken(null);

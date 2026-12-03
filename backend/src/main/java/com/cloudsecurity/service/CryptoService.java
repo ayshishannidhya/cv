@@ -1,5 +1,6 @@
 package com.cloudsecurity.service;
 
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Cipher;
@@ -9,10 +10,13 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.*;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
 import java.util.Base64;
 
 /**
@@ -31,6 +35,8 @@ public class CryptoService {
     static final int GCM_TAG_BYTES = 16;
     private static final int GCM_TAG_LENGTH = GCM_TAG_BYTES * Byte.SIZE;
     private static final int GCM_IV_LENGTH = 12;      // bytes (96 bits, recommended for GCM)
+    private static final int STREAM_BUFFER_SIZE = 64 * 1024;
+    private static final Provider STREAMING_PROVIDER = new BouncyCastleProvider();
 
     private static final String RSA_ALGORITHM = "RSA";
     private static final String RSA_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
@@ -96,6 +102,27 @@ public class CryptoService {
         GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH, iv);
         cipher.init(Cipher.DECRYPT_MODE, aesKey, gcmSpec);
         return cipher.doFinal(encryptedData);
+    }
+
+    /** Callers must authenticate the exact ciphertext before using this method to deliver plaintext. */
+    void decryptFileAES(InputStream encryptedData, OutputStream plaintext, SecretKey aesKey, byte[] iv)
+            throws IOException, GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance(AES_TRANSFORMATION, STREAMING_PROVIDER);
+        cipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
+
+        byte[] encryptedBuffer = new byte[STREAM_BUFFER_SIZE];
+        byte[] plaintextBuffer = new byte[STREAM_BUFFER_SIZE + GCM_TAG_BYTES];
+        try {
+            int read;
+            while ((read = encryptedData.readNBytes(encryptedBuffer, 0, encryptedBuffer.length)) > 0) {
+                int written = cipher.update(encryptedBuffer, 0, read, plaintextBuffer);
+                plaintext.write(plaintextBuffer, 0, written);
+            }
+            int written = cipher.doFinal(plaintextBuffer, 0);
+            plaintext.write(plaintextBuffer, 0, written);
+        } finally {
+            Arrays.fill(plaintextBuffer, (byte) 0);
+        }
     }
 
     // ==========================================

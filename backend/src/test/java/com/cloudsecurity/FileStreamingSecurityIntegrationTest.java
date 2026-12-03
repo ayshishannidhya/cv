@@ -57,7 +57,7 @@ class FileStreamingSecurityIntegrationTest {
     @Autowired private ObjectMapper json;
 
     @Test
-    void streamsRealMultipartUploadAndTwoVerifiedDownloads() throws Exception {
+    void streamsLargeCiphertextAndServerDecryptedDownloads() throws Exception {
         var keyGenerator = KeyPairGenerator.getInstance("RSA");
         keyGenerator.initialize(2048);
         var keyPair = keyGenerator.generateKeyPair();
@@ -97,6 +97,16 @@ class FileStreamingSecurityIntegrationTest {
 
         assertVerifiedCopy(first.join(), stored);
         assertVerifiedCopy(second.join(), stored);
+
+        HttpResponse<Path> decrypted = client.send(
+                request("/api/files/download/" + id + "/content", authorization).GET().build(),
+                HttpResponse.BodyHandlers.ofFile(workspace.resolve("decrypted.bin")));
+        assertThat(decrypted.statusCode()).isEqualTo(200);
+        assertThat(decrypted.headers().firstValue("X-Integrity-Status")).contains("verified");
+        assertThat(decrypted.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(decrypted.headers().firstValueAsLong("Content-Length")).hasValue(PAYLOAD_SIZE);
+        assertThat(Files.mismatch(decrypted.body(), plaintext)).isEqualTo(-1);
+
         System.out.printf(Locale.ROOT,
                 "CloudVault loopback sample: %d MiB upload %d ms, 2 concurrent verified downloads %d ms, max JVM heap %d MiB%n",
                 PAYLOAD_SIZE / (1024 * 1024), uploadMillis, downloadMillis,

@@ -1,47 +1,83 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Share2, Lock, X, UserPlus } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { shareAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import RevokeModal from './RevokeModal';
 
-export default function ShareModal({ file, onClose, onDemoShareChange }) {
+async function fetchSharedUsers(fileId) {
+  const { data } = await shareAPI.getSharedUsers(fileId);
+  if (!Array.isArray(data)) throw new Error('The server returned an invalid access list.');
+  return data;
+}
+
+export default function ShareModal({ file, onClose, onDemoShareChange, onAccessChange }) {
   const { isDemoSession } = useAuth();
   const [recipientUsername, setRecipientUsername] = useState('');
   const [sharing, setSharing] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState(null);
   const [message, setMessage] = useState(null);
-  const [sharedUsers, setSharedUsers] = useState([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [sharedUsers, setSharedUsers] = useState(() => isDemoSession ? file.sharedWith || [] : []);
+  const [loadingUsers, setLoadingUsers] = useState(!isDemoSession);
+  const [accessListUnavailable, setAccessListUnavailable] = useState(false);
 
   useEffect(() => {
-    loadSharedUsers();
-  }, [file.fileId]);
+    if (isDemoSession) return;
 
-  const loadSharedUsers = async () => {
-    if (isDemoSession) {
-      setSharedUsers(file.sharedWith || []);
-      setLoadingUsers(false);
+    let active = true;
+    fetchSharedUsers(file.fileId)
+      .then((users) => {
+        if (active) setSharedUsers(users);
+      })
+      .catch(() => {
+        if (active) setAccessListUnavailable(true);
+      })
+      .finally(() => {
+        if (active) setLoadingUsers(false);
+      });
+    return () => { active = false; };
+  }, [file.fileId, isDemoSession]);
+
+  const updateAccess = async (request, confirmsChange, applyConfirmedChange) => {
+    let users;
+    try {
+      await request();
+    } catch (error) {
+      const status = error.response?.status;
+      if (status && status < 500) throw error;
+
+      // If the response was interrupted, check whether the server committed the requested state.
+      try {
+        users = await fetchSharedUsers(file.fileId);
+      } catch {
+        throw error;
+      }
+      storeAccessList(users);
+      if (!confirmsChange(users)) throw error;
       return;
     }
 
     try {
-      setLoadingUsers(true);
-      const response = await shareAPI.getSharedUsers(file.fileId);
-      setSharedUsers(response.data);
-    } catch (error) {
-      console.error('Failed to load shared users:', error);
-    } finally {
-      setLoadingUsers(false);
+      users = await fetchSharedUsers(file.fileId);
+    } catch {
+      // A confirmed mutation remains successful even when the follow-up read fails.
+      users = applyConfirmedChange(sharedUsers);
     }
+    storeAccessList(users);
+  };
+
+  const storeAccessList = (users) => {
+    setSharedUsers(users);
+    setAccessListUnavailable(false);
+    onAccessChange?.(file.fileId, users);
   };
 
   const handleShare = async (e) => {
     e.preventDefault();
     const target = recipientUsername.trim();
-    if (!target) return;
+    if (!target || sharing || revoking) return;
 
     setSharing(true);
     setMessage(null);
@@ -71,14 +107,19 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
     }
 
     try {
-      await shareAPI.shareFile(file.fileId, target);
+      const hasRecipient = (users) => users.some((user) => user.username === target);
+      await updateAccess(
+        () => shareAPI.shareFile(file.fileId, target),
+        hasRecipient,
+        (users) => hasRecipient(users) ? users : [...users, { username: target }]
+      );
       const msg = `Shared with ${target}`;
       setMessage({ type: 'success', text: msg });
       toast.success(msg);
       setRecipientUsername('');
-      loadSharedUsers();
     } catch (error) {
-      const errMsg = error.response?.data?.error || 'Failed to share file';
+      const errMsg = error.response?.data?.error ||
+        error.message || 'Could not confirm sharing. Check the access list before retrying.';
       setMessage({ type: 'error', text: errMsg });
       toast.error(errMsg);
     } finally {
@@ -87,8 +128,10 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
   };
 
   const confirmRevoke = async () => {
-    if (!revokeTarget) return;
+    if (!revokeTarget || sharing || revoking) return;
+    const username = revokeTarget;
     setRevoking(true);
+    setMessage(null);
 
     if (isDemoSession) {
       setTimeout(() => {
@@ -103,12 +146,16 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
     }
 
     try {
-      await shareAPI.revokeAccess(file.fileId, revokeTarget);
-      toast.success(`Access revoked for ${revokeTarget}`);
+      await updateAccess(
+        () => shareAPI.revokeAccess(file.fileId, username),
+        (users) => !users.some((user) => user.username === username),
+        (users) => users.filter((user) => user.username !== username)
+      );
+      toast.success(`Access revoked for ${username}`);
       setRevokeTarget(null);
-      loadSharedUsers();
     } catch (error) {
-      const errMsg = error.response?.data?.error || 'Failed to revoke access';
+      const errMsg = error.response?.data?.error ||
+        error.message || 'Could not confirm revocation. Check the access list before retrying.';
       setMessage({ type: 'error', text: errMsg });
       toast.error(errMsg);
     } finally {
@@ -157,13 +204,13 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
                 placeholder="Recipient username (e.g. alex.chen)"
                 value={recipientUsername}
                 onChange={(e) => setRecipientUsername(e.target.value)}
-                disabled={sharing}
+                disabled={sharing || revoking}
                 className="share-input"
               />
               <button
                 type="submit"
                 className="btn-primary"
-                disabled={sharing || !recipientUsername.trim()}
+                disabled={sharing || revoking || loadingUsers || !recipientUsername.trim()}
               >
                 {sharing ? <div className="btn-spinner" /> : <><UserPlus size={15} /> Share</>}
               </button>
@@ -203,6 +250,10 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
               <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.6rem' }}>
                 Loading access list...
               </p>
+            ) : accessListUnavailable ? (
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.6rem' }}>
+                Could not load the access list. Reopen this dialog to retry.
+              </p>
             ) : sharedUsers.length === 0 ? (
               <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
                 Only you currently have access to this encrypted file.
@@ -224,6 +275,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
                       type="button"
                       className="btn-danger"
                       style={{ padding: '0.32rem 0.65rem', fontSize: '0.75rem' }}
+                      disabled={sharing || revoking}
                       onClick={() => setRevokeTarget(u.username)}
                     >
                       Revoke
@@ -243,7 +295,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange }) {
             filename={file.originalFilename}
             loading={revoking}
             onConfirm={confirmRevoke}
-            onCancel={() => setRevokeTarget(null)}
+            onCancel={() => { if (!revoking) setRevokeTarget(null); }}
           />
         )}
       </AnimatePresence>

@@ -1,81 +1,39 @@
 # CloudVault
 
-A cloud-based file security system using **hybrid encryption** (AES-256-GCM + RSA-2048). Upload, encrypt, share, and download files securely — with zero-effort sharing powered by server-side key management.
+CloudVault is a browser-based file storage and sharing app. New dashboard uploads use browser-side AES-256-GCM, recipient-specific HPKE envelopes, and Ed25519 signed manifests. Existing files use their original server-managed encryption.
 
 ---
 
 ## Features
 
-- **Hybrid Encryption** — Files encrypted with AES-256-GCM (fast), keys wrapped with RSA-2048 (secure)
-- **User Authentication** — JWT-based auth with BCrypt password hashing
-- **Encrypted File Upload** — Files encrypted on the server before storage
-- **Zero-Effort Sharing** — Owner just enters a username; server re-encrypts the AES key for the recipient
-- **Client-Side Decryption** — RSA private keys generated and stored in the browser (IndexedDB via Web Crypto API)
-- **Access Revocation** — Owner can revoke shared access at any time
+- Browser-side encryption and verified downloads using a password-wrapped local key vault.
+- Sharing by username through signed HPKE grants. Revocation creates a fresh file key and encrypted version for the remaining recipients.
+- SHA-256 Merkle chunk proofs, independently checked version checkpoints, and pinned user keys.
+- Audit Logs for account and file activity visible to the involved accounts.
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────────┐
-│                      Browser (React)                      │
-│  ┌─────────────────┐  ┌────────────────────────────────┐ │
-│  │  RSA Key Gen     │  │  Client-Side AES Decryption    │ │
-│  │  (Web Crypto API)│  │  (Download → Decrypt → File)   │ │
-│  └─────────────────┘  └────────────────────────────────┘ │
-└──────────────────────────┬───────────────────────────────┘
-                           │ REST API (JWT Auth)
-┌──────────────────────────▼───────────────────────────────┐
-│                  Spring Boot Server                       │
-│  ┌──────────┐  ┌──────────────┐  ┌────────────────────┐ │
-│  │ Auth     │  │ Encryption   │  │ Key Management     │ │
-│  │ Service  │  │ Engine       │  │ Service            │ │
-│  │ (JWT)    │  │ (AES-256-GCM)│  │ (RSA-2048 Wrap)    │ │
-│  └──────────┘  └──────────────┘  └────────────────────┘ │
-│  ┌──────────────────────────────────────────────────────┐ │
-│  │              Share Service (Zero-Effort)              │ │
-│  │  Server unwraps its AES key copy → re-wraps for      │ │
-│  │  recipient's RSA public key                           │ │
-│  └──────────────────────────────────────────────────────┘ │
-└──────────────────────────┬───────────────────────────────┘
-                           │
-┌──────────────────────────▼───────────────────────────────┐
-│                      Storage                              │
-│  ┌──────────────┐  ┌────────────────────────────────────┐ │
-│  │ H2 Database  │  │ Encrypted Files (Disk)             │ │
-│  │ (Users, Keys)│  │ (AES-256-GCM encrypted)            │ │
-│  └──────────────┘  └────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────┘
-```
+The browser encrypts new files before upload and decrypts them after checking the owner signature, witnessed version, and file integrity. Spring Boot stores ciphertext on disk and keeps accounts, file metadata, grants, and audit records in PostgreSQL or in H2 for local development. The separate [security witness](witness/README.md) retains the newest file versions and first public-key enrollments. See [the research implementation](RESEARCH_GAPS.md) for the protocol and the comparison with OutFS.
 
-## Encryption Flow
+### Existing encrypted files
 
-### Upload
-1. Server generates random AES-256 session key
-2. File data encrypted using AES-256-GCM
-3. AES key wrapped with owner's RSA public key (OWNER entry)
-4. AES key wrapped with server's RSA public key (SERVER entry)
-5. Encrypted file stored on disk
+The compatibility API continues to verify and decrypt existing server-managed files with a valid server-wrapped key. Pre-Merkle files retain their `legacy-unverified` status and still require a valid GCM tag. Existing files become browser-encrypted if their owner downloads and uploads them through the new browser workflow.
 
-### Share (Zero-Effort)
-1. Server decrypts AES key using server's RSA private key
-2. Server re-encrypts AES key with recipient's RSA public key
-3. New key entry (SHARED) stored for the recipient
-4. **Owner does nothing** — no re-upload, no re-encryption
+### Audit history and deployment
 
-### Download
-1. Server sends encrypted file + RSA-wrapped AES key
-2. Browser decrypts AES key using user's RSA private key (from IndexedDB)
-3. Browser decrypts file data using AES key → original file
+The authenticated `/api/audit` endpoint shows events involving the caller. Share and revocation events are visible to the owner and affected recipient. For browser-encrypted downloads the server logs ciphertext delivery. The browser verifies the file before releasing plaintext to the user. A database administrator can change audit records.
+
+Deploy the frontend and backend behind HTTPS and place the witness outside the application's storage and backup boundary. Protect the legacy server keys and receipts. The H2 console is disabled. Without `CLOUDVAULT_JWT_SECRET`, the backend generates a fresh signing key on startup and sessions expire on restart. To persist sessions across restarts, configure a Base64 value containing at least 32 randomly generated bytes.
 
 ## Tech Stack
 
 | Layer | Technology |
 |-------|-----------|
 | Backend | Java 17, Spring Boot 3, Spring Security, JPA |
-| Database | H2 (file-based) |
-| Encryption | JCA — AES-256-GCM, RSA-2048-OAEP (SHA-256) |
+| Database | PostgreSQL, with file-based H2 for local development |
+| Encryption | Web Crypto AES-256-GCM and Ed25519, RFC 9180 HPKE, legacy JCA RSA-OAEP |
+| Witness | Node.js 24 and SQLite on separate storage |
 | Frontend | React 19, Vite, Axios |
-| Client Crypto | Web Crypto API (RSA key gen, AES decrypt) |
 | Auth | JWT (JSON Web Tokens) + BCrypt |
 
 ## Project Structure
@@ -99,7 +57,7 @@ cloudVault/
 │   ├── src/
 │   │   ├── components/      # Navbar, FileUpload, FileCard, FileList, ShareModal
 │   │   ├── context/         # AuthContext (JWT session)
-│   │   ├── crypto/          # cryptoUtils.js (Web Crypto API)
+│   │   ├── crypto/          # browser encryption, key vault, and Merkle proofs
 │   │   ├── pages/           # LoginPage, RegisterPage, DashboardPage
 │   │   ├── services/        # api.js (Axios)
 │   │   ├── App.jsx
@@ -108,6 +66,7 @@ cloudVault/
 │   ├── index.html
 │   ├── vite.config.js
 │   └── package.json
+├── witness/                 # independent version and public-key witness
 └── README.md
 ```
 
@@ -115,8 +74,19 @@ cloudVault/
 
 ### Prerequisites
 - Java 17+
-- Node.js 18+
+- Node.js 24+
 - Maven
+- A secure browser context with Web Crypto X25519 and Ed25519 support. On a development machine use the localhost URL.
+
+### Security witness
+
+Follow the [witness setup](witness/README.md) before starting Spring and Vite for new uploads. Spring uses `CLOUDVAULT_WITNESS_URL` and `CLOUDVAULT_WITNESS_TOKEN`. Vite needs the browser-facing `VITE_CLOUDVAULT_WITNESS_URL`. Keep the write token on the backend and witness.
+
+### Local Windows startup
+
+Build the backend with `mvn -f backend/pom.xml package` and install the frontend dependencies with `npm ci --prefix frontend`. Run `./Start-CloudVault.ps1` from this checkout to start the matching backend, frontend, and witness. Stop existing CloudVault processes on ports 8080, 5173, and 8787 before starting the launcher. If an earlier installation's H2 database, ciphertext, and keystore live in another directory, pass that directory as `-StateRoot`. For an existing password-protected H2 database, set `CLOUDVAULT_H2_USERNAME` and `CLOUDVAULT_H2_PASSWORD` to its existing credentials before starting.
+
+For PostgreSQL, configure the [database connection](backend/POSTGRESQL.md) and run the launcher with `-Database postgres`. To bring over existing accounts and file metadata, follow the [H2 migration procedure](backend/POSTGRESQL_MIGRATION.md) before switching the live app.
 
 ### Backend
 ```bash
@@ -135,32 +105,30 @@ npm run dev
 
 ### Usage
 1. Open `http://localhost:5173`
-2. **Register** — RSA-2048 key pair auto-generates in your browser
+2. **Register** — Create a CloudVault account
 3. **Upload** — Drop a file; it's encrypted with AES-256-GCM
-4. **Share** — Click share icon → enter recipient's username → done
-5. **Download** — Click download; file is decrypted in your browser
-6. **Revoke** — Open share modal → click "Revoke" next to any user
+4. **Share** — Enter the username of a recipient who has signed in at least once to enroll their keys.
+5. **Download** — Select Download using the browser profile where you enrolled. Sign in again to unlock the vault after a page reload.
+6. **Revoke** — Open the share dialog and click Revoke. The browser re-encrypts the file and updates the remaining grants.
+7. **Verify Merkle** — Open File Details and select Verify Merkle. Browser-encrypted files check the first encrypted chunk against the owner-signed root and witnessed version. Server-encrypted files with signed receipts check every stored chunk. Older files without receipts show an unverified status.
 
 ## API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/auth/register` | Register (sends RSA public key) |
+| POST | `/api/auth/register` | Register an account |
 | POST | `/api/auth/login` | Login (returns JWT) |
 | POST | `/api/files/upload` | Upload & encrypt file |
 | GET | `/api/files/my-files` | List own files |
 | GET | `/api/files/shared-with-me` | List files shared with user |
-| GET | `/api/files/download/{id}` | Download encrypted file |
+| GET | `/api/files/download/{id}/content` | Download the server-verified attachment |
+| GET | `/api/files/download/{id}` | Compatibility route for encrypted downloads |
+| GET | `/api/audit` | List the signed-in account’s audit events |
 | DELETE | `/api/files/{id}` | Delete file |
 | POST | `/api/share` | Share file with user |
-| DELETE | `/api/share/{fileId}/{username}` | Revoke access |
+| DELETE | `/api/share` | Revoke legacy access with a file ID and username |
 | GET | `/api/share/{fileId}/users` | List shared users |
 
 ## Security Model
 
-- **AES-256-GCM** — Authenticated encryption (confidentiality + integrity)
-- **RSA-2048-OAEP** — Asymmetric key wrapping with SHA-256
-- **Key Envelope Table** — Each file has per-user encrypted AES key entries
-- **Private keys never leave the browser** — Generated via Web Crypto API, stored in IndexedDB
-- **JWT authentication** — Stateless, token-based session management
-- **BCrypt** — Password hashing with salt
+New files use client-held keys, authenticated chunks, and pinned checkpoints. Legacy files remain decryptable by the server. The service can read file metadata such as names and sizes. Account authentication uses JWT and BCrypt. The browser key vault uses a separate Argon2id-derived wrapping key.

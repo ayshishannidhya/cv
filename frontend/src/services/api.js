@@ -1,13 +1,15 @@
 import axios from 'axios';
+import { clearLocalSession, getLocalToken } from './localSession';
+import { createResearchFiles } from './researchFiles';
 
 const API = axios.create({
   baseURL: '/api',
-  timeout: 30000,
+  timeout: 120000,
 });
 
 // Attach JWT token to every request
 API.interceptors.request.use((config) => {
-  const token = localStorage.getItem('jwt_token');
+  const token = getLocalToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -18,9 +20,10 @@ API.interceptors.request.use((config) => {
 API.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && localStorage.getItem('jwt_token')) {
-      localStorage.removeItem('jwt_token');
-      localStorage.removeItem('user');
+    const token = getLocalToken();
+    const requestAuthorization = error.config?.headers?.get?.('Authorization');
+    if (error.response?.status === 401 && token && requestAuthorization === 'Bearer ' + token) {
+      clearLocalSession();
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -36,29 +39,29 @@ export const authAPI = {
   login: (data) => API.post('/auth/login', data),
 };
 
+export const researchFiles = createResearchFiles(API);
+
 // ==========================================
 // File API
 // ==========================================
 
 export const fileAPI = {
-  upload: (file) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    return API.post('/files/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
-  },
+  upload: (file) => researchFiles.upload(file),
 
   getMyFiles: () => API.get('/files/my-files'),
 
   getSharedWithMe: () => API.get('/files/shared-with-me'),
 
+  verifyIntegrity: (fileId) => API.get(`/files/${fileId}/integrity`),
+
   download: (fileId) =>
-    API.get(`/files/download/${fileId}`, {
+    API.get(`/files/download/${fileId}/content`, {
       responseType: 'arraybuffer',
     }),
 
-  deleteFile: (fileId) => API.delete(`/files/${fileId}`),
+  deleteFile: (fileId) => typeof fileId === 'string'
+    ? researchFiles.deleteFile(fileId)
+    : API.delete(`/files/${fileId}`),
 };
 
 // ==========================================
@@ -67,12 +70,20 @@ export const fileAPI = {
 
 export const shareAPI = {
   shareFile: (fileId, recipientUsername) =>
-    API.post('/share', { fileId, recipientUsername }),
+    typeof fileId === 'string' ? researchFiles.shareFile(fileId, recipientUsername)
+      : API.post('/share', { fileId, recipientUsername }),
 
   revokeAccess: (fileId, recipientUsername) =>
-    API.delete('/share', { data: { fileId, recipientUsername } }),
+    typeof fileId === 'string' ? researchFiles.revokeAccess(fileId, recipientUsername)
+      : API.delete('/share', { data: { fileId, recipientUsername } }),
 
-  getSharedUsers: (fileId) => API.get(`/share/${fileId}/users`),
+  getSharedUsers: (fileId) => typeof fileId === 'string'
+    ? researchFiles.getSharedUsers(fileId)
+    : API.get(`/share/${fileId}/users`),
+};
+
+export const auditAPI = {
+  getEvents: (page, size, signal) => API.get('/audit', { params: { page, size }, signal }),
 };
 
 export default API;

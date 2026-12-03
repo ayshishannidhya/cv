@@ -2,11 +2,15 @@ package com.cloudsecurity.service;
 
 import com.cloudsecurity.dto.AuthRequest;
 import com.cloudsecurity.dto.AuthResponse;
+import com.cloudsecurity.model.AuditEvent.EventType;
+import com.cloudsecurity.model.AuditEvent.Outcome;
 import com.cloudsecurity.model.User;
 import com.cloudsecurity.repository.UserRepository;
 import com.cloudsecurity.security.JwtTokenProvider;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AuthService {
@@ -14,18 +18,20 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
+    private final AuditService audit;
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder,
-                       JwtTokenProvider jwtTokenProvider) {
+                       JwtTokenProvider jwtTokenProvider, AuditService audit) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenProvider = jwtTokenProvider;
+        this.audit = audit;
     }
 
     /**
      * Register a new user.
-     * The RSA public key is generated in the browser and sent during registration.
      */
+    @Transactional
     public AuthResponse register(AuthRequest request) {
         // Validate uniqueness
         if (userRepository.existsByUsername(request.getUsername())) {
@@ -34,19 +40,16 @@ public class AuthService {
         if (request.getEmail() != null && userRepository.existsByEmail(request.getEmail())) {
             throw new RuntimeException("Email already exists");
         }
-        if (request.getRsaPublicKey() == null || request.getRsaPublicKey().isBlank()) {
-            throw new RuntimeException("RSA public key is required for registration");
-        }
-
         // Create user with hashed password
         User user = new User(
                 request.getUsername(),
                 request.getEmail() != null ? request.getEmail() : request.getUsername() + "@cloud.local",
                 passwordEncoder.encode(request.getPassword()),
-                request.getRsaPublicKey()
+                request.getRsaPublicKey() == null ? "" : request.getRsaPublicKey()
         );
 
         user = userRepository.save(user);
+        audit.record(EventType.ACCOUNT_CREATED, Outcome.SUCCESS, user.getId(), null, null, null, null);
 
         // Generate JWT token
         String token = jwtTokenProvider.generateToken(user.getId(), user.getUsername());
@@ -59,12 +62,13 @@ public class AuthService {
      */
     public AuthResponse login(AuthRequest request) {
         User user = userRepository.findByUsername(request.getUsername())
-                .orElseThrow(() -> new RuntimeException("Invalid username or password"));
+                .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-            throw new RuntimeException("Invalid username or password");
+            throw new BadCredentialsException("Invalid username or password");
         }
 
+        audit.record(EventType.SIGN_IN, Outcome.SUCCESS, user.getId(), null, null, null, null);
         String token = jwtTokenProvider.generateToken(user.getId(), user.getUsername());
 
         return AuthResponse.success(token, user.getUsername(), user.getId());

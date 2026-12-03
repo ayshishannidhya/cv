@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { fileAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
@@ -125,14 +125,12 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
       return;
     }
 
+    const progressInterval = setInterval(() => {
+      setProgress((prev) => Math.min(prev + 12, 90));
+    }, 200);
     try {
-      const progressInterval = setInterval(() => {
-        setProgress((prev) => Math.min(prev + 12, 90));
-      }, 200);
-
       const response = await fileAPI.upload(file);
 
-      clearInterval(progressInterval);
       setProgress(100);
       setStatusText('Upload complete');
 
@@ -153,9 +151,23 @@ export default function FileUpload({ onUploadSuccess, onDemoUpload }) {
       setProgress(0);
       setUploading(false);
       setStatusText('');
-      const errMsg = error.response?.data?.error || 'Upload failed. Please try again.';
+      const status = error.response?.status;
+      let errMsg = error.response?.data?.error;
+      if (!errMsg) {
+        if (!error.response) {
+          errMsg = error.message || 'Could not reach the API server.';
+        } else if (status === 401 || status === 403) {
+          errMsg = 'Session expired or unauthorized. Please sign in again.';
+        } else if (status >= 500) {
+          errMsg = `Server error (HTTP ${status}). Check the Vite and Spring Boot consoles.`;
+        } else {
+          errMsg = `Upload failed (HTTP ${status}). Please try again.`;
+        }
+      }
       setMessage({ type: 'error', text: errMsg });
       toast.error(errMsg);
+    } finally {
+      clearInterval(progressInterval);
     }
   };
 

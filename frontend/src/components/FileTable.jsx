@@ -5,7 +5,7 @@ import {
   FileText, Image, FileArchive, FileCode, File, Download,
   Share2, Trash2, MoreHorizontal, ArrowUpDown, Info
 } from 'lucide-react';
-import { formatFileSize } from '../crypto/cryptoUtils';
+import { formatFileSize } from '../utils/formatFileSize';
 
 function getFileTypeMeta(contentType = '', filename = '') {
   const lower = (contentType + ' ' + filename).toLowerCase();
@@ -322,7 +322,7 @@ export default function FileTable({
                             className="btn-icon"
                             onClick={() => onDownload(file)}
                             disabled={isDownloading}
-                            title="Download & Decrypt"
+                            title="Download"
                           >
                             {isDownloading ? (
                               <div className="btn-spinner" />
@@ -365,8 +365,6 @@ export default function FileTable({
           {processedFiles.length} {processedFiles.length === 1 ? 'item' : 'items'} · {formatFileSize(totalShownBytes)}
         </span>
         <span className="workspace-footer-right">
-          <span>⌘K Search</span>
-          <span className="summary-dot">·</span>
           <span>Encrypted</span>
         </span>
       </div>

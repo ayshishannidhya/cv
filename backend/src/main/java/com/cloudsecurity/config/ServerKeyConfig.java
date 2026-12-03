@@ -5,9 +5,13 @@ import org.springframework.context.annotation.Configuration;
 
 import jakarta.annotation.PostConstruct;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.*;
+import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
@@ -41,7 +45,16 @@ public class ServerKeyConfig {
         Path publicKeyFile = keyDirectory.resolve("server_public.key");
         Path privateKeyFile = keyDirectory.resolve("server_private.key");
 
-        if (Files.exists(publicKeyFile) && Files.exists(privateKeyFile)) {
+        boolean hasPublicKey = Files.exists(publicKeyFile, LinkOption.NOFOLLOW_LINKS);
+        boolean hasPrivateKey = Files.exists(privateKeyFile, LinkOption.NOFOLLOW_LINKS);
+        if (hasPublicKey != hasPrivateKey) {
+            throw new IllegalStateException("Server key pair is incomplete. Restore both original key files.");
+        }
+        if (hasPublicKey) {
+            if (!Files.isRegularFile(publicKeyFile, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(privateKeyFile, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("Server keys must be regular files");
+            }
             loadExistingKeyPair(publicKeyFile, privateKeyFile);
         } else {
             generateAndStoreKeyPair(publicKeyFile, privateKeyFile);
@@ -64,6 +77,11 @@ public class ServerKeyConfig {
         byte[] privateKeyBytes = Base64.getDecoder().decode(Files.readString(privateKeyFile).trim());
         PrivateKey privateKey = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(privateKeyBytes));
 
+        if (!(publicKey instanceof RSAPublicKey rsaPublic) || !(privateKey instanceof RSAPrivateCrtKey rsaPrivate)
+                || !rsaPublic.getModulus().equals(rsaPrivate.getModulus())
+                || !rsaPublic.getPublicExponent().equals(rsaPrivate.getPublicExponent())) {
+            throw new IllegalStateException("Stored server keys do not form a matching RSA pair");
+        }
         this.serverKeyPair = new KeyPair(publicKey, privateKey);
     }
 
@@ -79,12 +97,18 @@ public class ServerKeyConfig {
         // Save public key as Base64
         String publicKeyBase64 = Base64.getEncoder().encodeToString(
                 serverKeyPair.getPublic().getEncoded());
-        Files.writeString(publicKeyFile, publicKeyBase64);
+        Files.writeString(publicKeyFile, publicKeyBase64, StandardOpenOption.CREATE_NEW);
 
         // Save private key as Base64
         String privateKeyBase64 = Base64.getEncoder().encodeToString(
                 serverKeyPair.getPrivate().getEncoded());
-        Files.writeString(privateKeyFile, privateKeyBase64);
+        Path temporary = Files.createTempFile(keyDirectory, "server-private-", ".tmp");
+        try {
+            Files.writeString(temporary, privateKeyBase64);
+            Files.move(temporary, privateKeyFile);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
 
         System.out.println("Generated new server RSA-2048 key pair.");
     }

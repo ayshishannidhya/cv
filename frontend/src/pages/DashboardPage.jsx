@@ -2,26 +2,57 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  LayoutDashboard, FolderLock, Users, Share2, ShieldCheck, Settings,
+  LayoutDashboard, FolderLock, Users, Share2, ShieldCheck, Settings, ListChecks,
   Search, Bell, LogOut, Plus, Key, Lock,
   Menu, ChevronDown, User, CheckCircle2
 } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { fileAPI } from '../services/api';
-import { decryptFileComplete, formatFileSize, hasPrivateKey } from '../crypto/cryptoUtils';
+import { fileAPI, researchFiles } from '../services/api';
+import { formatFileSize } from '../utils/formatFileSize';
 import { loadDemoFiles, saveDemoFiles } from '../config/demoMode';
 import NetworkBackground from '../components/NetworkBackground';
 import FileTable from '../components/FileTable';
 import UploadModal from '../components/UploadModal';
 import ShareModal from '../components/ShareModal';
 import FileDetailsModal from '../components/FileDetailsModal';
+import AuditHistory from '../components/AuditHistory';
 
 const pageVariants = {
   initial: { opacity: 0, y: 6 },
   in: { opacity: 1, y: 0 },
   out: { opacity: 0, y: -6 },
 };
+
+function attachmentName(disposition, fallback) {
+  const encodedName = /(?:^|;)\s*filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  let name = fallback;
+  if (encodedName) {
+    try {
+      name = decodeURIComponent(encodedName);
+    } catch {
+      name = fallback;
+    }
+  }
+  const basename = name.split(/[\\/]/).pop().replace(/[\p{Cc}\p{Cf}]/gu, '_').trim();
+  return !basename || basename === '.' || basename === '..' ? 'download' : basename;
+}
+
+function saveDownload(data, file) {
+  const blob = data instanceof Blob ? data
+    : new Blob([data], { type: file.contentType || 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.originalFilename;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
 
 export default function DashboardPage() {
   const { user, logout, isDemoSession } = useAuth();
@@ -97,13 +128,16 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [localKeyPresent, setLocalKeyPresent] = useState(false);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState(null);
   const [inspectTarget, setInspectTarget] = useState(null);
 
-  const loadFiles = useCallback(async () => {
+  const fileLoad = useRef({ sequence: 0 });
+
+  const loadFiles = useCallback(async (showLoading = true) => {
+    const request = ++fileLoad.current.sequence;
+
     if (isDemoSession) {
       const demo = loadDemoFiles();
       setMyFiles(demo.myFiles);
@@ -112,33 +146,55 @@ export default function DashboardPage() {
       return;
     }
 
-    try {
-      setLoading(true);
-      const [myRes, sharedRes] = await Promise.all([
-        fileAPI.getMyFiles(),
-        fileAPI.getSharedWithMe(),
-      ]);
-      // Guard against non-array responses (e.g. SPA HTML fallback when backend is not hosted)
-      setMyFiles(Array.isArray(myRes?.data) ? myRes.data : []);
-      setSharedFiles(Array.isArray(sharedRes?.data) ? sharedRes.data : []);
-    } catch (error) {
+    if (showLoading) setLoading(true);
+    const [owned, incoming, encrypted] = await Promise.allSettled([
+      fileAPI.getMyFiles(),
+      fileAPI.getSharedWithMe(),
+      researchFiles.list(),
+    ]);
+    if (request !== fileLoad.current.sequence) return;
+
+    const mergeFiles = (legacy, currentFiles, owner) => [
+      ...(legacy.status === 'fulfilled' && Array.isArray(legacy.value.data)
+        ? legacy.value.data : currentFiles.filter((file) => !file.clientEncrypted)),
+      ...(encrypted.status === 'fulfilled'
+        ? encrypted.value.filter((file) => file.owner === owner)
+        : currentFiles.filter((file) => file.clientEncrypted)),
+    ];
+    setMyFiles((files) => mergeFiles(owned, files, true));
+    setSharedFiles((files) => mergeFiles(incoming, files, false));
+
+    const failed = [owned, incoming, encrypted].find((result) => result.status === 'rejected');
+    if (failed) {
+      const error = failed.reason;
       console.error('Failed to load files:', error);
-      setMyFiles([]);
-      setSharedFiles([]);
-    } finally {
-      setLoading(false);
+      const status = error.response?.status;
+      const detail = error.response?.data?.error || (status ? 'HTTP ' + status : error.code || error.message || 'Network error');
+      toast.error('Could not refresh files (' + detail + ').', { id: 'load-files-error' });
+    } else if (![owned.value.data, incoming.value.data].every(Array.isArray)) {
+      toast.error('The server returned an invalid file list.', { id: 'load-files-error' });
     }
+    setLoading(false);
   }, [isDemoSession]);
 
   useEffect(() => {
+    const requests = fileLoad.current;
     loadFiles();
-  }, [loadFiles]);
+    return () => { requests.sequence++; };
+  }, [loadFiles, location.pathname]);
 
   useEffect(() => {
-    if (user?.username) {
-      hasPrivateKey(user.username).then(setLocalKeyPresent);
-    }
-  }, [user?.username]);
+    if (isDemoSession) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') loadFiles(false);
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [isDemoSession, loadFiles]);
 
   const handleDemoUpload = (newFile) => {
     const updatedMy = [newFile, ...myFiles];
@@ -154,20 +210,18 @@ export default function DashboardPage() {
     saveDemoFiles({ myFiles: updatedMy, sharedFiles });
   };
 
+  const handleAccessChange = (fileId, recipients) => {
+    setMyFiles((files) => files.map((file) =>
+      file.fileId === fileId ? { ...file, sharedCount: recipients.length } : file
+    ));
+  };
+
   const handleDownload = async (file) => {
     if (isDemoSession) {
       setDownloading(file.fileId);
       setTimeout(() => {
-        const demoContent = `CloudVault File\nFilename: ${file.originalFilename}\nEncryption: AES-256-GCM + RSA-2048\n`;
-        const blob = new Blob([demoContent], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = file.originalFilename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        const demoContent = `CloudVault File\nFilename: ${file.originalFilename}\nDemo download\n`;
+        saveDownload(demoContent, { ...file, contentType: 'text/plain' });
         setDownloading(null);
         toast.success(`Downloaded "${file.originalFilename}"`);
       }, 450);
@@ -176,33 +230,26 @@ export default function DashboardPage() {
 
     try {
       setDownloading(file.fileId);
-      const response = await fileAPI.download(file.fileId);
-      const encryptedAesKey = response.headers['x-encrypted-aes-key'];
-      const iv = response.headers['x-iv'];
-
-      if (!encryptedAesKey || !iv) {
-        throw new Error('Missing encryption headers from server');
+      if (file.clientEncrypted) {
+        const { plaintext, filename } = await researchFiles.download(file.fileId);
+        const safeName = attachmentName('', filename);
+        saveDownload(plaintext, { originalFilename: safeName });
+        toast.success(`Merkle verified and downloaded "${safeName}"`);
+        return;
       }
-
-      const decryptedData = await decryptFileComplete(
-        response.data,
-        encryptedAesKey,
-        iv,
-        user.username
-      );
-      const blob = new Blob([decryptedData]);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.originalFilename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      toast.success(`"${file.originalFilename}" decrypted & downloaded`);
+      const response = await fileAPI.download(file.fileId);
+      const disposition = response.headers['content-disposition'];
+      if (!(response.data instanceof ArrayBuffer) || !disposition?.startsWith('attachment')) {
+        throw new Error('The server did not return a valid download.');
+      }
+      const filename = attachmentName(disposition, file.originalFilename);
+      saveDownload(response.data, { originalFilename: filename, contentType: 'application/octet-stream' });
+      const merkleVerified = response.headers['x-integrity-status'] === 'verified';
+      toast.success(merkleVerified
+        ? `Merkle verified and downloaded "${filename}"`
+        : `Downloaded "${filename}"`);
     } catch (error) {
-      console.error('Download/Decrypt failed:', error);
+      console.error('Download failed:', error);
       let errorMsg = 'Download failed';
       if (error.response) {
         if (error.response.data instanceof ArrayBuffer) {
@@ -212,11 +259,16 @@ export default function DashboardPage() {
           } catch {
             errorMsg = `Server error (${error.response.status})`;
           }
+        } else if (error.response.data instanceof Blob) {
+          try {
+            const parsed = JSON.parse(await error.response.data.text());
+            errorMsg = parsed.error || `Server error (${error.response.status})`;
+          } catch {
+            errorMsg = `Server error (${error.response.status})`;
+          }
         } else {
           errorMsg = error.response.data?.error || `Server error (${error.response.status})`;
         }
-      } else if (error.name === 'OperationError') {
-        errorMsg = 'RSA/AES decryption failed. Check your local private key.';
       } else if (error.message) {
         errorMsg = error.message;
       }
@@ -262,6 +314,8 @@ export default function DashboardPage() {
       ? 'shared-by-me'
       : currentPath === '/security'
       ? 'security'
+      : currentPath === '/audit'
+      ? 'audit'
       : currentPath === '/settings'
       ? 'settings'
       : 'dashboard';
@@ -272,6 +326,7 @@ export default function DashboardPage() {
     { id: 'shared-with-me', label: 'Shared with Me', icon: Users, path: '/shared-with-me', count: sharedFiles.length },
     { id: 'shared-by-me', label: 'Shared by Me', icon: Share2, path: '/shared-by-me' },
     { id: 'security', label: 'Security Center', icon: ShieldCheck, path: '/security' },
+    { id: 'audit', label: 'Audit Logs', icon: ListChecks, path: '/audit' },
     { id: 'settings', label: 'Settings', icon: Settings, path: '/settings' },
   ];
 
@@ -281,6 +336,7 @@ export default function DashboardPage() {
     'shared-with-me': 'Shared with Me',
     'shared-by-me': 'Shared by Me',
     security: 'Security Center',
+    audit: 'Audit Logs',
     settings: 'Settings',
   };
 
@@ -299,6 +355,11 @@ export default function DashboardPage() {
       ),
     [sharedFiles, searchQuery]
   );
+
+  const dashboardFiles = useMemo(() => {
+    const ownedIds = new Set(filteredMyFiles.map((file) => file.fileId));
+    return [...filteredMyFiles, ...filteredSharedWithMe.filter((file) => !ownedIds.has(file.fileId))];
+  }, [filteredMyFiles, filteredSharedWithMe]);
 
   const sharedByMeFiles = useMemo(
     () =>
@@ -440,7 +501,6 @@ export default function DashboardPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
-              <span className="kbd-hint">⌘K</span>
             </div>
 
             <button
@@ -597,9 +657,9 @@ export default function DashboardPage() {
                 <div className="workspace-summary-bar">
                   <h1 className="workspace-heading">Workspace</h1>
                   <div className="workspace-summary-metrics">
-                    <span>{myFiles.length} {myFiles.length === 1 ? 'file' : 'files'}</span>
+                    <span>{myFiles.length + sharedFiles.length} {myFiles.length + sharedFiles.length === 1 ? 'file' : 'files'}</span>
                     <span className="summary-dot">·</span>
-                    <span>{sharedFiles.length} shared</span>
+                    <span>{sharedFiles.length} shared with you</span>
                     <span className="summary-dot">·</span>
                     <span>{formatFileSize(totalStorageBytes)} of 10 GB used</span>
                   </div>
@@ -612,8 +672,8 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   <FileTable
-                    files={filteredMyFiles}
-                    title="My Files"
+                    files={dashboardFiles}
+                    title="All Files"
                     emptyTitle="No files in your vault"
                     emptyMessage="Click the upload icon above to add your first encrypted file."
                     onDownload={handleDownload}
@@ -695,12 +755,14 @@ export default function DashboardPage() {
               </>
             )}
 
+            {activePage === 'audit' && <AuditHistory isDemoSession={isDemoSession} />}
+
             {activePage === 'security' && (
               <>
                 <div className="workspace-summary-bar">
                   <h1 className="workspace-heading">Security Center</h1>
                   <div className="workspace-summary-metrics">
-                    <span>AES-256-GCM · RSA-2048</span>
+                    <span>Encrypted file storage</span>
                   </div>
                 </div>
                 <div className="panel-grid">
@@ -711,8 +773,12 @@ export default function DashboardPage() {
                       <span className="settings-row-value">AES-256-GCM</span>
                     </div>
                     <div className="settings-row">
-                      <span className="settings-row-label">Key Exchange</span>
-                      <span className="settings-row-value">RSA-2048-OAEP (SHA-256)</span>
+                      <span className="settings-row-label">Integrity</span>
+                      <span className="settings-row-value">SHA-256 Merkle verification</span>
+                    </div>
+                    <div className="settings-row">
+                      <span className="settings-row-label">Per-file check</span>
+                      <span className="settings-row-value">File details → Verify Merkle</span>
                     </div>
                     <div className="settings-row">
                       <span className="settings-row-label">Tag Length</span>
@@ -721,20 +787,18 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="settings-section">
-                    <h3><Key size={15} strokeWidth={1.6} /> Client Key Management</h3>
+                    <h3><Key size={15} strokeWidth={1.6} /> File Access</h3>
                     <div className="settings-row">
-                      <span className="settings-row-label">Key Storage</span>
-                      <span className="settings-row-value">Browser IndexedDB</span>
+                      <span className="settings-row-label">Encryption keys</span>
+                      <span className="settings-row-value">Browser-held for new files</span>
                     </div>
                     <div className="settings-row">
-                      <span className="settings-row-label">Local Private Key</span>
-                      <span className="settings-row-value">
-                        {localKeyPresent ? 'Present' : 'Managed Locally'}
-                      </span>
+                      <span className="settings-row-label">Downloads</span>
+                      <span className="settings-row-value">Owner or authorized recipient</span>
                     </div>
                     <div className="settings-row">
-                      <span className="settings-row-label">Transport</span>
-                      <span className="settings-row-value">End-to-End</span>
+                      <span className="settings-row-label">Sharing</span>
+                      <span className="settings-row-value">Revocable access</span>
                     </div>
                   </div>
                 </div>
@@ -808,7 +872,9 @@ export default function DashboardPage() {
       <AnimatePresence>
         {shareTarget && (
           <ShareModal
+            key={shareTarget.fileId}
             file={shareTarget}
+            onAccessChange={handleAccessChange}
             onClose={() => {
               setShareTarget(null);
               if (!isDemoSession) loadFiles();
@@ -821,10 +887,14 @@ export default function DashboardPage() {
       <AnimatePresence>
         {inspectTarget && (
           <FileDetailsModal
+            key={inspectTarget.fileId}
             file={inspectTarget}
             onClose={() => setInspectTarget(null)}
             onDownload={handleDownload}
-            onShare={(f) => setShareTarget(f)}
+            onShare={(f) => {
+              setInspectTarget(null);
+              setShareTarget(f);
+            }}
           />
         )}
       </AnimatePresence>

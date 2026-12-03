@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { formatFileSize } from '../crypto/cryptoUtils';
+import { formatFileSize } from '../utils/formatFileSize';
 import { Download, Share2, Trash2, Lock, User } from 'lucide-react';
 
 export default function FileCard({ file, onDownload, onShare, onDelete, downloading }) {
@@ -65,7 +65,7 @@ export default function FileCard({ file, onDownload, onShare, onDelete, download
           className="btn-icon btn-download"
           onClick={() => onDownload(file)}
           disabled={isDownloading}
-          title="Download & Decrypt"
+          title="Download"
           whileHover={{ scale: 1.05 }}
           whileTap={{ scale: 0.95 }}
         >

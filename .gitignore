@@ -3,12 +3,18 @@ target/
 *.class
 *.jar
 *.war
-backend/encrypted-files/
+encrypted-files/
 
 # Server generated data
 data/
 uploads/
 keystore/
+*.mv.db
+*.trace.db
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.dpapi
 
 # IDE
 .idea/
@@ -26,7 +32,8 @@ Thumbs.db
 *.log
 
 # Env
-.env
+.env*
+!.env.example
 *.env
 
 # Agents

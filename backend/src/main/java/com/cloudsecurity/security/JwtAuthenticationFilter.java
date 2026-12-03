@@ -1,5 +1,6 @@
 package com.cloudsecurity.security;
 
+import com.cloudsecurity.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,8 +19,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider tokenProvider;
 
-    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider) {
+    private final UserRepository users;
+
+    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, UserRepository users) {
         this.tokenProvider = tokenProvider;
+        this.users = users;
     }
 
     @Override
@@ -29,15 +33,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String token = extractToken(request);
 
-        if (StringUtils.hasText(token) && tokenProvider.validateToken(token)) {
-            Long userId = tokenProvider.getUserIdFromToken(token);
-            String username = tokenProvider.getUsernameFromToken(token);
-
-            // Create authentication with userId as principal
-            UsernamePasswordAuthenticationToken authentication =
-                    new UsernamePasswordAuthenticationToken(userId, username, Collections.emptyList());
-
-            SecurityContextHolder.getContext().setAuthentication(authentication);
+        if (StringUtils.hasText(token)) {
+            tokenProvider.authenticate(token)
+                    .filter(identity -> users.existsByIdAndUsername(identity.userId(), identity.username()))
+                    .ifPresent(identity -> {
+                        var authentication = new UsernamePasswordAuthenticationToken(
+                                identity.userId(), null, Collections.emptyList());
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
+                    });
         }
 
         filterChain.doFilter(request, response);

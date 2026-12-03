@@ -11,6 +11,7 @@ public class FileMetadataDto {
     private String ownerUsername;
     private LocalDateTime uploadedAt;
     private boolean isOwner;
+    private long sharedCount;
     private String encryptedAesKey; // User's RSA-encrypted AES key (Base64)
     private String iv;
 
@@ -37,6 +38,8 @@ public class FileMetadataDto {
     public boolean isOwner() { return isOwner; }
     public void setOwner(boolean owner) { isOwner = owner; }
 
+    public long getSharedCount() { return sharedCount; }
+    public void setSharedCount(long sharedCount) { this.sharedCount = sharedCount; }
     public String getEncryptedAesKey() { return encryptedAesKey; }
     public void setEncryptedAesKey(String encryptedAesKey) { this.encryptedAesKey = encryptedAesKey; }
 

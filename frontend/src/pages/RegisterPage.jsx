@@ -2,10 +2,9 @@ import { useState } from 'react';
 import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { User, Lock, Mail, Shield, ArrowRight } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
-import { generateAndStoreKeyPair } from '../crypto/cryptoUtils';
 import { registerWithEmail } from '../../../auth-system/services/supabaseAuthService';
 
 export default function RegisterPage() {
@@ -48,9 +47,6 @@ export default function RegisterPage() {
     // Supabase Auth Registration (active when VITE_DEMO_MODE is false and Supabase is configured)
     if (!demoModeEnabled && supabaseEnabled) {
       try {
-        setStatus('Generating local RSA-2048 key pair...');
-        await generateAndStoreKeyPair(email.trim().toLowerCase() || username);
-
         setStatus('Creating account & sending verification link...');
         const result = await registerWithEmail({
           name: username,
@@ -72,8 +68,6 @@ export default function RegisterPage() {
 
     if (demoModeEnabled) {
       try {
-        setStatus('Generating local RSA-2048 key pair...');
-        await generateAndStoreKeyPair(username || 'demo.presenter');
         loginDemo(username || 'demo.presenter');
         toast.success('Demo account created locally');
         navigate('/');
@@ -88,19 +82,16 @@ export default function RegisterPage() {
 
     // Legacy Spring Boot Backend Registration (when Supabase is not configured)
     try {
-      setStatus('Generating RSA-2048 key pair in browser...');
-      const rsaPublicKey = await generateAndStoreKeyPair(username);
-
       setStatus('Creating your encrypted account...');
       const response = await authAPI.register({
         username,
         email: email || undefined,
         password,
-        rsaPublicKey,
       });
 
       const { token, username: uname, userId } = response.data;
-      login(token, { username: uname, userId });
+      const keyVaultError = await login(token, { username: uname, userId }, password);
+      if (keyVaultError) toast.error(keyVaultError);
       navigate('/');
     } catch (err) {
       setError(err.response?.data?.error || err.message || 'Registration failed');
@@ -131,7 +122,7 @@ export default function RegisterPage() {
             </div>
             <h1>Create your vault</h1>
             <p className="auth-subtitle">
-              Your RSA-2048 private key is generated and stored in your browser
+              Create an account to store and share encrypted files.
             </p>
           </div>
 

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, Link, useLocation, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Mail, Lock, ArrowRight, Eye, EyeOff, Check } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { authAPI } from '../services/api';
 import NetworkBackground from '../components/NetworkBackground';
@@ -169,7 +169,8 @@ export default function LoginPage() {
     try {
       const response = await authAPI.login({ username, password });
       const { token, username: uname, userId } = response.data;
-      login(token, { username: uname, userId });
+      const keyVaultError = await login(token, { username: uname, userId }, password);
+      if (keyVaultError) toast.error(keyVaultError);
       navigate('/');
     } catch (err) {
       setError(err.response?.data?.error || 'Invalid credentials or server unavailable.');
