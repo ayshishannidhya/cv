@@ -21,9 +21,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final UserRepository users;
 
-    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, UserRepository users) {
+    private final BrowserSession browserSession;
+
+    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, UserRepository users, BrowserSession browserSession) {
         this.tokenProvider = tokenProvider;
         this.users = users;
+        this.browserSession = browserSession;
     }
 
     @Override
@@ -31,30 +34,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
 
-        String token = extractToken(request);
-
-        if (StringUtils.hasText(token)) {
-            tokenProvider.authenticate(token)
-                    .filter(identity -> users.existsByIdAndUsername(identity.userId(), identity.username()))
-                    .ifPresent(identity -> {
-                        var authentication = new UsernamePasswordAuthenticationToken(
-                                identity.userId(), null, Collections.emptyList());
-                        SecurityContextHolder.getContext().setAuthentication(authentication);
-                    });
-        }
+        String authorization = request.getHeader("Authorization");
+        // An explicit Authorization header never falls back to the browser cookie.
+        var identity = authorization == null ? browserSession.identity(request)
+                : isBearerRequest(request) ? tokenProvider.authenticate(authorization.substring(7))
+                : java.util.Optional.<JwtTokenProvider.Identity>empty();
+        identity.filter(account -> users.existsByIdAndUsername(account.userId(), account.username()))
+                .ifPresent(account -> {
+                    var authentication = new UsernamePasswordAuthenticationToken(
+                            account.userId(), null, Collections.emptyList());
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
+                });
 
         filterChain.doFilter(request, response);
     }
 
-    /**
-     * Extract JWT token from Authorization header.
-     * Expected format: "Bearer <token>"
-     */
-    private String extractToken(HttpServletRequest request) {
+    public static boolean isBearerRequest(HttpServletRequest request) {
         String bearerToken = request.getHeader("Authorization");
-        if (StringUtils.hasText(bearerToken) && bearerToken.startsWith("Bearer ")) {
-            return bearerToken.substring(7);
-        }
-        return null;
+        return StringUtils.hasText(bearerToken) && bearerToken.startsWith("Bearer ");
     }
 }

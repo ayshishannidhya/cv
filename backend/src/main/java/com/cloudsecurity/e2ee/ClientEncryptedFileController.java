@@ -6,6 +6,7 @@ import com.cloudsecurity.e2ee.EncryptedFileProtocol.Deletion;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Descriptor;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Envelope;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.FileView;
+import com.cloudsecurity.e2ee.EncryptedFileProtocol.ShareView;
 import com.cloudsecurity.e2ee.WitnessClient.Keys;
 import com.cloudsecurity.model.AuditEvent.EventType;
 import com.cloudsecurity.model.AuditEvent.Outcome;
@@ -139,6 +140,11 @@ public class ClientEncryptedFileController {
         return noStore(files.recipients(uid, actor(authentication)));
     }
 
+    @GetMapping("/files/{uid}/share-details")
+    public ResponseEntity<List<ShareView>> shareDetails(@PathVariable String uid, Authentication authentication) {
+        return noStore(files.shareDetails(uid, actor(authentication)));
+    }
+
     @PostMapping("/files/{uid}/shares")
     public ResponseEntity<Void> share(@PathVariable String uid, @RequestBody Envelope envelope,
                                       Authentication authentication) {
@@ -157,10 +163,12 @@ public class ClientEncryptedFileController {
                                            @RequestParam("descriptor") String descriptor,
                                            Authentication authentication) throws IOException {
         User actor = actor(authentication);
+        Descriptor request = descriptor(descriptor);
         try {
-            return noStore(files.publish(actor, uid, descriptor(descriptor), data));
+            return noStore(files.publish(actor, uid, request, data));
         } catch (ResponseStatusException failure) {
-            recordFailure(EventType.ACCESS_REVOKED, actor, null, null, failure);
+            EventType event = request.permissionChangeUsername() != null ? EventType.FILE_SHARED : EventType.ACCESS_REVOKED;
+            recordFailure(event, actor, null, null, failure);
             throw failure;
         }
     }

@@ -1,7 +1,10 @@
 package com.cloudsecurity.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 public class AuthResponse {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String token;
     private String username;
     private Long userId;

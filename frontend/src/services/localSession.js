@@ -1,12 +1,8 @@
 const TOKEN_KEY = 'jwt_token';
 const USER_KEY = 'user';
 
-export function getLocalToken() {
-  return sessionStorage.getItem(TOKEN_KEY);
-}
-
-export function saveLocalSession(token, user) {
-  sessionStorage.setItem(TOKEN_KEY, token);
+export function saveLocalSession(user) {
+  clearLocalSession();
   sessionStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
@@ -18,17 +14,9 @@ export function clearLocalSession() {
 }
 
 export function restoreLocalSession() {
-  const token = getLocalToken() || localStorage.getItem(TOKEN_KEY);
-  const user = getLocalToken() ? sessionStorage.getItem(USER_KEY) : localStorage.getItem(USER_KEY);
-  if (!token || !user) return null;
-
   try {
-    const restored = JSON.parse(user);
-    if (!restored?.username) throw new Error('Invalid saved user');
-    saveLocalSession(token, restored);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-    return { token, user: restored };
+    const user = JSON.parse(sessionStorage.getItem(USER_KEY));
+    return user?.username ? { user } : null;
   } catch {
     clearLocalSession();
     return null;

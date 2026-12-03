@@ -1,14 +1,19 @@
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { Shield, LogOut } from 'lucide-react';
+import { toast } from 'react-hot-toast';
 
 export default function Navbar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
+  const handleLogout = async () => {
+    try {
+      await logout();
+      navigate('/login');
+    } catch {
+      toast.error('Could not sign out. Try again.');
+    }
   };
 
   return (

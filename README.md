@@ -7,7 +7,8 @@ CloudVault is a browser-based file storage and sharing app. New dashboard upload
 ## Features
 
 - Browser-side encryption and verified downloads using a password-wrapped local key vault.
-- Sharing by username through signed HPKE grants. Revocation creates a fresh file key and encrypted version for the remaining recipients.
+- Sharing by username through signed HPKE grants. Owners control download, one-hop resharing, and delete-for-everyone access. Revocation or a permission change creates a fresh file key and encrypted version.
+- Encrypted offline key backups restore the same browser keys with a separately stored recovery code.
 - SHA-256 Merkle chunk proofs, independently checked version checkpoints, and pinned user keys.
 - Audit Logs for account and file activity visible to the involved accounts.
 
@@ -34,7 +35,7 @@ Deploy the frontend and backend behind HTTPS and place the witness outside the a
 | Encryption | Web Crypto AES-256-GCM and Ed25519, RFC 9180 HPKE, legacy JCA RSA-OAEP |
 | Witness | Node.js 24 and SQLite on separate storage |
 | Frontend | React 19, Vite, Axios |
-| Auth | JWT (JSON Web Tokens) + BCrypt |
+| Auth | Argon2id account passwords, HttpOnly browser sessions, compatible bearer API |
 
 ## Project Structure
 
@@ -107,10 +108,12 @@ npm run dev
 1. Open `http://localhost:5173`
 2. **Register** — Create a CloudVault account
 3. **Upload** — Drop a file; it's encrypted with AES-256-GCM
-4. **Share** — Enter the username of a recipient who has signed in at least once to enroll their keys.
+4. **Share** — Enter the username of a recipient who has signed in at least once to enroll their keys. For browser-encrypted files choose which actions to grant. A recipient with resharing can add users for one hop within their own access.
 5. **Download** — Select Download using the browser profile where you enrolled. Sign in again to unlock the vault after a page reload.
 6. **Revoke** — Open the share dialog and click Revoke. The browser re-encrypts the file and updates the remaining grants.
 7. **Verify Merkle** — Open File Details and select Verify Merkle. Browser-encrypted files check the first encrypted chunk against the owner-signed root and witnessed version. Server-encrypted files with signed receipts check every stored chunk. Older files without receipts show an unverified status.
+8. **Recover keys** — In Settings, download the encrypted key backup and store the recovery code separately. On another browser, sign in to the same account and restore the backup using the code and your current account password.
+9. **Delete for everyone** — The owner or a recipient explicitly granted this permission can end access for all users. The witness records the signed deletion. Copies saved earlier remain available to their holders.
 
 ## API Endpoints
 
@@ -131,4 +134,4 @@ npm run dev
 
 ## Security Model
 
-New files use client-held keys, authenticated chunks, and pinned checkpoints. Legacy files remain decryptable by the server. The service can read file metadata such as names and sizes. Account authentication uses JWT and BCrypt. The browser key vault uses a separate Argon2id-derived wrapping key.
+New files use client-held keys, authenticated chunks, and pinned checkpoints. Legacy files remain decryptable by the server. The service can read file metadata such as names and sizes. New account passwords use Argon2id. Existing BCrypt hashes upgrade on successful full-password authentication. Browser sessions use an HttpOnly, SameSite=Strict cookie with CSRF checks. Set `CLOUDVAULT_SECURE_COOKIE=true` behind HTTPS. Existing explicit bearer clients can keep using the token API. Credential throttling is per application process. The browser vault uses a separate Argon2id-derived wrapping key.

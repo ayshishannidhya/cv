@@ -6,7 +6,9 @@ import com.cloudsecurity.e2ee.EncryptedFileProtocol.Descriptor;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Envelope;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.FileView;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Manifest;
+import com.cloudsecurity.e2ee.EncryptedFileProtocol.Permissions;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.ProofStep;
+import com.cloudsecurity.e2ee.EncryptedFileProtocol.ShareView;
 import com.cloudsecurity.e2ee.WitnessClient.Head;
 import com.cloudsecurity.e2ee.WitnessClient.Keys;
 import com.cloudsecurity.model.AuditEvent.EventType;
@@ -43,6 +45,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -126,7 +129,8 @@ public class ClientEncryptedFileService {
         if ((!creating && !uid.equals(expectedUid)) || !actor.getUsername().equals(manifest.owner())) {
             throw forbidden();
         }
-        if (creating && (manifest.version() != 1 || descriptor.revokedUsername() != null)) {
+        if (creating && (manifest.version() != 1 || descriptor.revokedUsername() != null
+                || descriptor.permissionChangeUsername() != null)) {
             throw badRequest("New uploads must start at version one");
         }
 
@@ -157,9 +161,9 @@ public class ClientEncryptedFileService {
                 });
             }
             if (publication.changed()) {
-                User recipient = publication.revoked();
-                record(creating ? EventType.FILE_UPLOADED : EventType.ACCESS_REVOKED,
-                        Outcome.SUCCESS, actor, actor, recipient, manifest.originalName());
+                EventType event = creating ? EventType.FILE_UPLOADED
+                        : descriptor.permissionChangeUsername() != null ? EventType.FILE_SHARED : EventType.ACCESS_REVOKED;
+                record(event, Outcome.SUCCESS, actor, actor, publication.revoked(), manifest.originalName());
             }
             return publication.file();
         } finally {
@@ -186,16 +190,35 @@ public class ClientEncryptedFileService {
             if (existing.isEmpty() || existing.get().deleted()) throw notFound();
             Current current = loadCurrent(uid, actor, existing.get());
             checkRotation(current.manifest, current.version.digest, manifest);
-            String removed = descriptor.revokedUsername();
-            if (removed == null || removed.equals(actor.getUsername()) || !current.envelopes.containsKey(removed)) {
+            boolean changing = descriptor.permissionChangeUsername() != null;
+            if (changing && descriptor.revokedUsername() != null) throw badRequest("Choose one access change");
+            String affected = changing ? descriptor.permissionChangeUsername() : descriptor.revokedUsername();
+            Envelope active = current.envelopes.get(affected);
+            if (active == null || affected.equals(actor.getUsername())) {
                 throw badRequest("Select a recipient with active access");
             }
-            Set<String> required = current.envelopes.keySet().stream()
-                    .filter(username -> !username.equals(removed)).collect(Collectors.toSet());
+            if (changing && active.delegatedBy() != null) {
+                throw badRequest("Only direct recipients can receive additional permissions");
+            }
+            Set<String> required = current.envelopes.values().stream()
+                    .filter(grant -> (changing || !affected.equals(grant.username()))
+                            && !affected.equals(grant.delegatedBy()))
+                    .map(Envelope::username).collect(Collectors.toSet());
             if (!providedGrants.keySet().equals(required)) {
                 throw conflict("Access changed. Reload the current recipients before re-keying");
             }
-            revoked = users.findByUsername(removed).orElse(null);
+            for (Envelope nextGrant : providedGrants.values()) {
+                Envelope previousGrant = current.envelopes.get(nextGrant.username());
+                if (!Objects.equals(previousGrant.delegatedBy(), nextGrant.delegatedBy())) {
+                    throw conflict("Sharing delegation changed during re-keying");
+                }
+                boolean grantsDiffer = !actor.getUsername().equals(nextGrant.username())
+                        && !previousGrant.effectivePermissions().equals(nextGrant.effectivePermissions());
+                if (grantsDiffer != (changing && affected.equals(nextGrant.username()))) {
+                    throw conflict("Unexpected permission update during re-keying");
+                }
+            }
+            revoked = users.findByUsername(affected).orElse(null);
         }
         return new PublicationPlan(next, revoked, null);
     }
@@ -238,16 +261,41 @@ public class ClientEncryptedFileService {
         Map<String, Envelope> result = new LinkedHashMap<>();
         for (Envelope envelope : candidate) {
             verifyGrant(manifest, digest, signer, envelope);
+            if (!envelope.legacy() && !manifest.owner().equals(envelope.issuer())) {
+                throw badRequest("The owner must sign grants for a new file version");
+            }
             if (result.putIfAbsent(envelope.username(), envelope) != null) {
                 throw badRequest("Duplicate recipient grant");
             }
         }
+        verifyGrantRelationships(manifest.owner(), result);
         return result;
     }
 
     private void verifyGrant(Manifest manifest, String digest, PublicKey signer, Envelope envelope) {
         signatures.validateEnvelope(envelope);
         signatures.verify(signer, signatures.grantBytes(manifest, digest, envelope), envelope.signature());
+    }
+
+    private void verifyGrantRelationships(String owner, Map<String, Envelope> all) {
+        if (!all.containsKey(owner)) throw EncryptedMerkleIndex.corrupt();
+        for (Envelope grant : all.values()) {
+            String delegator = grant.delegatedBy();
+            if (delegator == null) {
+                if (!grant.legacy() && !owner.equals(grant.issuer())) throw forbidden();
+                continue;
+            }
+            if (owner.equals(grant.username()) || owner.equals(delegator)) throw forbidden();
+            Envelope parent = all.get(delegator);
+            if (parent == null || parent.delegatedBy() != null) throw forbidden();
+            Permissions parentPermissions = parent.effectivePermissions();
+            Permissions child = grant.effectivePermissions();
+            if ((!owner.equals(grant.issuer()) && !delegator.equals(grant.issuer()))
+                    || !parentPermissions.reshare() || child.reshare() || child.deleteForEveryone()
+                    || (child.download() && !parentPermissions.download())) {
+                throw forbidden();
+            }
+        }
     }
 
     private ClientEncryptedVersion prepareBlob(Descriptor descriptor, MultipartFile data, String digest)
@@ -296,9 +344,26 @@ public class ClientEncryptedFileService {
 
     void share(String uid, User actor, Envelope envelope) {
         ShareActivity shared = transactions.execute(status -> {
-            Current current = ownerCurrent(uid, actor);
-            verifyGrant(current.manifest, current.version.digest, current.signer, envelope);
-            if (actor.getUsername().equals(envelope.username())) throw badRequest("You already own the file");
+            lock(uid);
+            Current current = current(uid, actor);
+            if (!current.permissions().reshare()) throw forbidden();
+            signatures.validateEnvelope(envelope);
+            boolean ownerGrant = current.owner.getId().equals(actor.getId());
+            String actorName = actor.getUsername();
+            if (ownerGrant) {
+                if (envelope.delegatedBy() != null || (!envelope.legacy() && !actorName.equals(envelope.issuer()))) {
+                    throw forbidden();
+                }
+            } else if (!actorName.equals(envelope.issuer()) || !actorName.equals(envelope.delegatedBy())) {
+                throw forbidden();
+            }
+            PublicKey signer = ownerGrant ? current.signer : signingKey(actorName);
+            signatures.verify(signer, signatures.grantBytes(current.manifest, current.version.digest, envelope),
+                    envelope.signature());
+            if (actorName.equals(envelope.username())) throw badRequest("You already have access to this file");
+            Map<String, Envelope> candidate = new LinkedHashMap<>(current.envelopes);
+            candidate.put(envelope.username(), envelope);
+            verifyGrantRelationships(current.manifest.owner(), candidate);
             User user = users.findByUsername(envelope.username()).orElseThrow(() ->
                     new ResponseStatusException(HttpStatus.NOT_FOUND, "Recipient account was not found"));
             keys(envelope.username());
@@ -309,10 +374,10 @@ public class ClientEncryptedFileService {
             }
             if (current.envelopes.size() >= MAX_RECIPIENTS + 1) throw badRequest("Recipient limit reached");
             grants.save(new ClientEncryptedGrant(uid, current.version.digest, envelope));
-            return new ShareActivity(user, current.manifest.originalName());
+            return new ShareActivity(current.owner, user, current.manifest.originalName());
         });
         if (shared != null) {
-            record(EventType.FILE_SHARED, Outcome.SUCCESS, actor, actor, shared.recipient(), shared.fileName());
+            record(EventType.FILE_SHARED, Outcome.SUCCESS, actor, shared.owner(), shared.recipient(), shared.fileName());
         }
     }
 
@@ -323,36 +388,51 @@ public class ClientEncryptedFileService {
                 .sorted().toList();
     }
 
+    List<ShareView> shareDetails(String uid, User actor) {
+        Current current = current(uid, actor);
+        boolean isOwner = current.owner.getId().equals(actor.getId());
+        if (!isOwner && !current.permissions().reshare()) throw forbidden();
+        return current.envelopes.values().stream()
+                .filter(grant -> !grant.username().equals(actor.getUsername()))
+                .filter(grant -> isOwner || actor.getUsername().equals(grant.delegatedBy()))
+                .sorted(Comparator.comparing(Envelope::username))
+                .map(grant -> new ShareView(grant.username(), grant.effectivePermissions(), grant.delegatedBy()))
+                .toList();
+    }
+
     void delete(String uid, User actor, Deletion deletion) {
         Current removed = transactions.execute(status -> {
-            ClientEncryptedFile file = lock(uid);
-            if (!file.username.equals(actor.getUsername())) throw forbidden();
+            lock(uid);
             if (deletion == null || deletion.version() <= 0 || deletion.version() == Integer.MAX_VALUE
                     || !EncryptedFileSignatures.isDigest(deletion.digest())) {
                 throw badRequest("Invalid deletion descriptor");
             }
-            PublicKey signer = signatures.publicSigningKey(keys(actor.getUsername()).signingKey());
+            Head head = witness.getHead(uid).orElseThrow(ClientEncryptedFileService::notFound);
+            Current current = head.deleted() ? null : loadCurrent(uid, actor, head);
+            if (current != null && !current.permissions().deleteForEveryone()) throw forbidden();
+            if (current != null && (head.version() != deletion.version() || !head.digest().equals(deletion.digest()))) {
+                throw conflict("The file has a newer version");
+            }
+            PublicKey signer = signingKey(actor.getUsername());
             byte[] document = signatures.deletionBytes(uid, deletion);
             signatures.verify(signer, document, deletion.signature());
             Head tombstone = new Head(deletion.version() + 1, signatures.digest(document, deletion.signature()),
                     deletion.digest(), true);
-            Head head = witness.getHead(uid).orElseThrow(ClientEncryptedFileService::notFound);
             if (head.equals(tombstone)) return null;
-            if (head.deleted()) throw notFound();
-            Current current = loadCurrent(uid, actor, head);
-            if (head.version() != deletion.version() || !head.digest().equals(deletion.digest())) {
-                throw conflict("The file has a newer version");
-            }
+            if (current == null) throw notFound();
             witness.putHead(uid, tombstone);
             return current;
         });
         if (removed != null) {
-            record(EventType.FILE_DELETED, Outcome.SUCCESS, actor, actor, null, removed.manifest.originalName());
+            User recipient = removed.owner.getId().equals(actor.getId()) ? null : actor;
+            record(EventType.FILE_DELETED, Outcome.SUCCESS, actor, removed.owner, recipient,
+                    removed.manifest.originalName());
         }
     }
 
     ChunkView chunk(String uid, User actor, int index, Integer expectedVersion) throws IOException {
         Current current = current(uid, actor);
+        requireDownload(current);
         Manifest manifest = current.manifest;
         checkExpectedVersion(manifest, expectedVersion);
         if (index < 0 || index >= manifest.chunkCount()) throw notFound();
@@ -375,12 +455,17 @@ public class ClientEncryptedFileService {
 
     Download download(String uid, User actor, Integer expectedVersion) throws IOException {
         Current current = current(uid, actor);
+        requireDownload(current);
         checkExpectedVersion(current.manifest, expectedVersion);
         try {
             return snapshot(current);
         } catch (EncryptedMerkleIndex.IntegrityFailure failure) {
             throw new DownloadIntegrityException(current.owner, current.manifest.originalName(), failure);
         }
+    }
+
+    private void requireDownload(Current current) {
+        if (!current.permissions().download()) throw forbidden();
     }
 
     private Download snapshot(Current current) throws IOException {
@@ -437,12 +522,6 @@ public class ClientEncryptedFileService {
         throw EncryptedMerkleIndex.corrupt();
     }
 
-    private Current ownerCurrent(String uid, User actor) {
-        ClientEncryptedFile file = lock(uid);
-        if (!file.username.equals(actor.getUsername())) throw forbidden();
-        return current(uid, actor);
-    }
-
     private ClientEncryptedFile lock(String uid) {
         signatures.validateUid(uid);
         return files.lockFile(uid).orElseThrow(ClientEncryptedFileService::notFound);
@@ -473,22 +552,32 @@ public class ClientEncryptedFileService {
             throw EncryptedMerkleIndex.corrupt();
         }
 
-        PublicKey signer = signatures.publicSigningKey(keys(manifest.owner()).signingKey());
+        PublicKey signer = signingKey(manifest.owner());
         byte[] document = signatures.manifestBytes(manifest);
         signatures.verify(signer, document, version.signature);
         if (!head.digest().equals(signatures.digest(document, version.signature))) throw EncryptedMerkleIndex.corrupt();
 
         Map<String, Envelope> validGrants = new LinkedHashMap<>();
+        Map<String, PublicKey> signers = new LinkedHashMap<>();
+        signers.put(manifest.owner(), signer);
         for (ClientEncryptedGrant grant : grants.findAllByVersionDigest(head.digest())) {
             Envelope envelope = grant.envelope();
             if (!uid.equals(grant.fileUid)) throw EncryptedMerkleIndex.corrupt();
-            verifyGrant(manifest, head.digest(), signer, envelope);
-            validGrants.put(envelope.username(), envelope);
+            signatures.validateEnvelope(envelope);
+            String issuer = envelope.legacy() ? manifest.owner() : envelope.issuer();
+            if (!manifest.owner().equals(issuer) && !issuer.equals(envelope.delegatedBy())) throw forbidden();
+            PublicKey issuerKey = signers.computeIfAbsent(issuer, this::signingKey);
+            signatures.verify(issuerKey, signatures.grantBytes(manifest, head.digest(), envelope), envelope.signature());
+            if (validGrants.putIfAbsent(envelope.username(), envelope) != null) throw EncryptedMerkleIndex.corrupt();
         }
-        if (!validGrants.containsKey(file.username)) throw EncryptedMerkleIndex.corrupt();
+        verifyGrantRelationships(manifest.owner(), validGrants);
         if (!validGrants.containsKey(actor.getUsername())) throw forbidden();
         User owner = users.findByUsername(file.username).orElseThrow(EncryptedMerkleIndex::corrupt);
         return new Current(file, version, manifest, validGrants, signer, owner, actor);
+    }
+
+    private PublicKey signingKey(String username) {
+        return signatures.publicSigningKey(keys(username).signingKey());
     }
 
     private boolean grantExists(String digest, String username) {
@@ -496,10 +585,15 @@ public class ClientEncryptedFileService {
     }
 
     private FileView view(Current current) {
+        Permissions permissions = current.permissions();
+        Envelope envelope = permissions.download() || permissions.reshare()
+                ? current.envelopes.get(current.actor.getUsername()) : null;
+        Envelope parent = envelope != null && envelope.delegatedBy() != null
+                ? current.envelopes.get(envelope.delegatedBy()) : null;
         return new FileView(current.manifest, current.version.signature, current.version.digest,
-                current.envelopes.get(current.actor.getUsername()), current.file.createdAt,
+                envelope, current.file.createdAt,
                 current.version.createdAt, !current.owner.getId().equals(current.actor.getId()),
-                current.envelopes.size() - 1);
+                current.envelopes.size() - 1, permissions, parent);
     }
 
     void record(EventType type, Outcome outcome, User actor, User owner, User recipient, String name) {
@@ -531,10 +625,15 @@ public class ClientEncryptedFileService {
 
     private record PublicationPlan(Head next, User revoked, FileView existing) {}
 
-    private record ShareActivity(User recipient, String fileName) {}
+    private record ShareActivity(User owner, User recipient, String fileName) {}
 
     private record Current(ClientEncryptedFile file, ClientEncryptedVersion version, Manifest manifest,
-                           Map<String, Envelope> envelopes, PublicKey signer, User owner, User actor) {}
+                           Map<String, Envelope> envelopes, PublicKey signer, User owner, User actor) {
+        Permissions permissions() {
+            return owner.getId().equals(actor.getId())
+                    ? Permissions.OWNER : envelopes.get(actor.getUsername()).effectivePermissions();
+        }
+    }
 
     static final class DownloadIntegrityException extends ResponseStatusException {
         final User owner;

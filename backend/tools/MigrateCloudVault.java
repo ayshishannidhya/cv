@@ -26,6 +26,8 @@ public final class MigrateCloudVault {
     private static final int BATCH_SIZE = 200;
     private static final List<String> MERKLE = List.of("merkle_version", "merkle_algorithm", "merkle_chunk_size",
             "merkle_chunk_count", "merkle_root");
+    private static final List<String> GRANT_POLICY = List.of("issuer", "delegated_by", "allow_download",
+            "allow_reshare", "allow_delete_for_everyone");
     private static final List<Table> TABLES = List.of(
             new Table("users", true, false,
                     "id username email password_hash rsa_public_key created_at"),
@@ -39,7 +41,7 @@ public final class MigrateCloudVault {
             new Table("client_encrypted_versions", false, true,
                     "digest file_uid sequence manifest signature blob merkle_index created_at"),
             new Table("client_encrypted_grants", false, true,
-                    "id file_uid version_digest username enc ciphertext signature"));
+                    "id file_uid version_digest username enc ciphertext signature " + String.join(" ", GRANT_POLICY)));
 
     private record Table(String name, boolean identity, boolean optional, List<String> columns) {
         private Table(String name, boolean identity, boolean optional, String columns) {
@@ -160,7 +162,9 @@ public final class MigrateCloudVault {
             while (columns.next()) sourceColumns.add(columns.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
         }
         for (String column : table.columns()) {
-            if (!sourceColumns.contains(column) && !(table.name().equals("encrypted_files") && MERKLE.contains(column))) {
+            boolean optional = (table.name().equals("encrypted_files") && MERKLE.contains(column))
+                    || (table.name().equals("client_encrypted_grants") && GRANT_POLICY.contains(column));
+            if (!sourceColumns.contains(column) && !optional) {
                 throw new IllegalStateException("H2 table " + table.name() + " is missing column " + column + ".");
             }
         }
@@ -253,6 +257,7 @@ public final class MigrateCloudVault {
     private static Object readValue(ResultSet rows, int column, int type) throws SQLException {
         return switch (type) {
             case Types.BIGINT -> rows.getObject(column, Long.class);
+            case Types.BOOLEAN, Types.BIT -> rows.getObject(column, Boolean.class);
             case Types.INTEGER, Types.SMALLINT -> rows.getObject(column, Integer.class);
             case Types.TIMESTAMP -> rows.getObject(column, LocalDateTime.class);
             case Types.TIMESTAMP_WITH_TIMEZONE -> {

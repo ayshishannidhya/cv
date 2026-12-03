@@ -12,6 +12,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+
 @Service
 public class AuthService {
 
@@ -19,6 +22,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final AuditService audit;
+    private final String dummyPasswordHash;
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder,
                        JwtTokenProvider jwtTokenProvider, AuditService audit) {
@@ -26,13 +30,14 @@ public class AuthService {
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenProvider = jwtTokenProvider;
         this.audit = audit;
+        this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
 
     /**
      * Register a new user.
      */
     @Transactional
-    public AuthResponse register(AuthRequest request) {
+    public AuthResponse register(AuthRequest request, boolean bearer) {
         // Validate uniqueness
         if (userRepository.existsByUsername(request.getUsername())) {
             throw new RuntimeException("Username already exists");
@@ -51,26 +56,51 @@ public class AuthService {
         user = userRepository.save(user);
         audit.record(EventType.ACCOUNT_CREATED, Outcome.SUCCESS, user.getId(), null, null, null, null);
 
-        // Generate JWT token
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getUsername());
-
-        return AuthResponse.success(token, user.getUsername(), user.getId());
+        return profile(user, bearer);
     }
 
     /**
      * Authenticate a user and return JWT token.
      */
-    public AuthResponse login(AuthRequest request) {
-        User user = userRepository.findByUsername(request.getUsername())
-                .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
-
-        if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-            throw new BadCredentialsException("Invalid username or password");
+    @Transactional
+    public AuthResponse login(AuthRequest request, boolean bearer) {
+        User user = userRepository.findByUsername(request.getUsername()).orElse(null);
+        verify(user, request.getPassword());
+        String previous = user.getPasswordHash();
+        // BCrypt only authenticates the first 72 UTF-8 bytes, so upgrading with an
+        // unauthenticated suffix could bind a different password to an existing account.
+        boolean authenticatesEntirePassword = !(previous.startsWith("$2") || previous.startsWith("{bcrypt}"))
+                || request.getPassword().getBytes(StandardCharsets.UTF_8).length <= 72;
+        if (authenticatesEntirePassword && passwordEncoder.upgradeEncoding(previous)) {
+            userRepository.upgradePasswordHash(user.getId(), previous, passwordEncoder.encode(request.getPassword()));
         }
 
         audit.record(EventType.SIGN_IN, Outcome.SUCCESS, user.getId(), null, null, null, null);
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getUsername());
+        return profile(user, bearer);
+    }
 
+    @Transactional(readOnly = true)
+    public AuthResponse profile(long userId) {
+        User user = userRepository.findById(userId).orElseThrow(AuthService::badCredentials);
+        return profile(user, false);
+    }
+
+    @Transactional(readOnly = true)
+    public void verifyPassword(long userId, String password) {
+        verify(userRepository.findById(userId).orElse(null), password);
+    }
+
+    private void verify(User user, String password) {
+        String hash = user == null ? dummyPasswordHash : user.getPasswordHash();
+        if (!passwordEncoder.matches(password, hash) || user == null) throw badCredentials();
+    }
+
+    private static BadCredentialsException badCredentials() {
+        return new BadCredentialsException("Invalid username or password");
+    }
+
+    private AuthResponse profile(User user, boolean bearer) {
+        String token = bearer ? jwtTokenProvider.generateToken(user.getId(), user.getUsername()) : null;
         return AuthResponse.success(token, user.getUsername(), user.getId());
     }
 }

@@ -53,8 +53,18 @@ function envelopeInfo(manifest, digest, username) {
   return encodeTuple(['CloudVault E2EE envelope v1', manifest.fileUid, manifest.version, digest, username]);
 }
 
-function grantBytes(manifest, digest, { username, enc, ciphertext }) {
+function grantBytes(manifest, digest, { username, enc, ciphertext, issuer, delegatedBy, permissions }) {
+  if (permissions != null) {
+    return encodeTuple(['CloudVault E2EE grant v2', manifest.fileUid, manifest.version, digest, username,
+      enc, ciphertext, issuer, delegatedBy ?? null, permissions.download, permissions.reshare,
+      permissions.deleteForEveryone]);
+  }
   return encodeTuple(['CloudVault E2EE grant v1', manifest.fileUid, manifest.version, digest, username, enc, ciphertext]);
+}
+
+function validPermissions(permissions) {
+  return [permissions?.download, permissions?.reshare, permissions?.deleteForEveryone]
+    .every(value => typeof value === 'boolean');
 }
 
 async function sign(identity, bytes) {
@@ -108,17 +118,28 @@ class MerkleAccumulator {
   }
 }
 
-export async function grantEnvelope(manifest, digest, fileKey, ownerIdentity, recipientKeys) {
+export async function grantEnvelope(manifest, digest, fileKey, signer, recipientKeys, options) {
   validateManifest(manifest);
-  if (ownerIdentity?.username !== manifest.owner || !isHash(digest) || !validText(recipientKeys?.username, 50) ||
+  const owner = signer?.username === manifest.owner;
+  if (!validText(signer?.username, 50) || !isHash(digest) || !validText(recipientKeys?.username, 50) ||
       !(fileKey instanceof Uint8Array) || fileKey.length !== 32) {
     throw new Error('Invalid CloudVault sharing request.');
   }
+  if (!owner && (options?.delegatedBy !== signer.username ||
+      options?.permissions?.reshare !== false || options?.permissions?.deleteForEveryone !== false)) {
+    throw new Error('A delegated share cannot grant resharing or deletion.');
+  }
+  if (options && !validPermissions(options.permissions)) throw new Error('Invalid sharing permissions.');
   const username = recipientKeys.username;
   const recipientPublicKey = await hpke.kem.deserializePublicKey(decodeBase64(recipientKeys.encryptionKey, 32));
   const { enc, ct } = await hpke.seal({ recipientPublicKey, info: envelopeInfo(manifest, digest, username) }, fileKey);
   const envelope = { username, enc: encodeBase64(enc), ciphertext: encodeBase64(ct) };
-  return { ...envelope, signature: await sign(ownerIdentity, grantBytes(manifest, digest, envelope)) };
+  if (options) Object.assign(envelope, {
+    issuer: signer.username,
+    delegatedBy: options.delegatedBy ?? null,
+    permissions: options.permissions,
+  });
+  return { ...envelope, signature: await sign(signer, grantBytes(manifest, digest, envelope)) };
 }
 
 export async function encryptVersion(file, ownerIdentity, versionInfo = {}, recipientPublicKeys = [ownerIdentity]) {
@@ -161,7 +182,8 @@ export async function encryptVersion(file, ownerIdentity, versionInfo = {}, reci
     const canonical = manifestBytes(manifest);
     const signature = await sign(ownerIdentity, canonical);
     const digest = encodeHex(await sha256(concatBytes(canonical, decodeBase64(signature, 64))));
-    const envelopes = await Promise.all(recipientPublicKeys.map(keys => grantEnvelope(manifest, digest, fileKey, ownerIdentity, keys)));
+    const envelopes = await Promise.all(recipientPublicKeys.map(keys =>
+      grantEnvelope(manifest, digest, fileKey, ownerIdentity, keys, keys.grantOptions)));
     return {
       ciphertext: new Blob(chunks, { type: 'application/octet-stream' }),
       descriptor: { manifest, signature, envelopes },
@@ -192,18 +214,49 @@ export async function verifyDescriptor(descriptor, ownerKeys, expectedHead) {
   return digest;
 }
 
-export async function openEnvelope(descriptor, identity, ownerKeys, expectedHead) {
+async function verifyGrantSignature(manifest, digest, envelope, signerKeys, username) {
+  const publicKey = await ownerVerifier(signerKeys, username);
+  if (!await crypto.subtle.verify(ed25519, publicKey, decodeBase64(envelope.signature, 64),
+    grantBytes(manifest, digest, envelope))) {
+    throw new Error('The encrypted key grant signature is invalid.');
+  }
+}
+
+async function verifyEnvelope(manifest, digest, envelope, ownerKeys, parent, resolveKeys) {
+  if (envelope.permissions == null) {
+    if (envelope.issuer != null || envelope.delegatedBy != null) throw new Error('Invalid legacy key grant.');
+    await verifyGrantSignature(manifest, digest, envelope, ownerKeys, manifest.owner);
+    return;
+  }
+  if (!validPermissions(envelope.permissions) || !validText(envelope.issuer, 50)) {
+    throw new Error('The recipient permissions are invalid.');
+  }
+
+  let signerKeys = ownerKeys;
+  if (envelope.delegatedBy != null) {
+    if (!parent || parent.username !== envelope.delegatedBy || parent.issuer !== manifest.owner ||
+        parent.delegatedBy != null || !validPermissions(parent.permissions) ||
+        !parent.permissions.reshare || envelope.permissions.reshare || envelope.permissions.deleteForEveryone ||
+        (envelope.permissions.download && !parent.permissions.download) ||
+        (envelope.issuer !== manifest.owner && envelope.issuer !== parent.username)) {
+      throw new Error('The delegated key grant exceeds its owner authorization.');
+    }
+    await verifyGrantSignature(manifest, digest, parent, ownerKeys, manifest.owner);
+    if (envelope.issuer !== manifest.owner) signerKeys = await resolveKeys?.(envelope.issuer);
+  } else if (envelope.issuer !== manifest.owner) {
+    throw new Error('The key grant has no matching owner authorization.');
+  }
+  await verifyGrantSignature(manifest, digest, envelope, signerKeys, envelope.issuer);
+}
+
+export async function openEnvelope(descriptor, identity, ownerKeys, expectedHead, resolveKeys) {
   const digest = await verifyDescriptor(descriptor, ownerKeys, expectedHead);
   const { manifest } = descriptor;
   const envelope = descriptor.envelope ?? descriptor.envelopes?.find(item => item.username === identity?.username);
   if (!envelope || !identity || envelope.username !== identity.username) {
     throw new Error('No encrypted key is available for this browser identity.');
   }
-  const publicKey = await ownerVerifier(ownerKeys, manifest.owner);
-  if (!await crypto.subtle.verify(ed25519, publicKey, decodeBase64(envelope.signature, 64),
-    grantBytes(manifest, digest, envelope))) {
-    throw new Error('The encrypted key grant signature is invalid.');
-  }
+  await verifyEnvelope(manifest, digest, envelope, ownerKeys, descriptor.grantParent, resolveKeys);
   try {
     const fileKey = new Uint8Array(await hpke.open({
       recipientKey: identity.encryptionKeyPair,
@@ -220,8 +273,8 @@ export async function openEnvelope(descriptor, identity, ownerKeys, expectedHead
   }
 }
 
-export async function decryptVersion(ciphertext, descriptor, identity, ownerKeys, expectedHead) {
-  const { fileKey, digest } = await openEnvelope(descriptor, identity, ownerKeys, expectedHead);
+export async function decryptVersion(ciphertext, descriptor, identity, ownerKeys, expectedHead, resolveKeys) {
+  const { fileKey, digest } = await openEnvelope(descriptor, identity, ownerKeys, expectedHead, resolveKeys);
   const { manifest } = descriptor;
   const count = chunkCount(manifest);
   const plaintextChunks = [];
@@ -291,9 +344,10 @@ export async function decryptChunk(ciphertext, manifest, index, fileKey, proof) 
   return new Uint8Array(await crypto.subtle.decrypt(gcmChunk(manifest, index), key, bytes));
 }
 
-export async function signDeletion(manifest, digest, identity) {
+export async function signDeletion(manifest, digest, identity, delegated = false) {
   validateManifest(manifest);
-  if (identity?.username !== manifest.owner || !isHash(digest)) throw new Error('Only the owner can sign a deletion.');
+  if (!validText(identity?.username, 50) || (identity.username !== manifest.owner && !delegated) ||
+      !isHash(digest)) throw new Error('Your access does not allow deletion.');
   const { fileUid, version } = manifest;
   return {
     version,

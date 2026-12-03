@@ -50,7 +50,7 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <Toaster
-            position="top-right"
+            position="top-center"
             toastOptions={{
               duration: 3200,
               style: {

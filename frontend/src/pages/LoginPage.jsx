@@ -165,11 +165,11 @@ export default function LoginPage() {
       return;
     }
 
-    // Legacy Spring Boot Backend Auth Fallback (when Supabase is not configured)
+    // Spring-backed browser session when Supabase is not configured.
     try {
       const response = await authAPI.login({ username, password });
-      const { token, username: uname, userId } = response.data;
-      const keyVaultError = await login(token, { username: uname, userId }, password);
+      const { username: uname, userId } = response.data;
+      const keyVaultError = await login(null, { username: uname, userId }, password);
       if (keyVaultError) toast.error(keyVaultError);
       navigate('/');
     } catch (err) {

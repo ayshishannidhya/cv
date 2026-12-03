@@ -4,12 +4,38 @@ import { Share2, Lock, X, UserPlus } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { shareAPI } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { canDownload, defaultRecipientPermissions } from '../utils/filePermissions';
 import RevokeModal from './RevokeModal';
 
-async function fetchSharedUsers(fileId) {
-  const { data } = await shareAPI.getSharedUsers(fileId);
+async function fetchShareAccess(fileId) {
+  const { data, permissions } = await shareAPI.getSharedUsers(fileId);
   if (!Array.isArray(data)) throw new Error('The server returned an invalid access list.');
-  return data;
+  return { users: data, permissions };
+}
+
+const fetchSharedUsers = async fileId => (await fetchShareAccess(fileId)).users;
+
+function samePermissions(left, right) {
+  return Object.keys(defaultRecipientPermissions).every(name => left?.[name] === right?.[name]);
+}
+
+function GrantOptions({ value, update, owner, enableDownload = true, disabled }) {
+  const options = [
+    ['download', 'Allow download'],
+    ...(owner ? [['reshare', 'Allow resharing'], ['deleteForEveryone', 'Allow delete for everyone']] : []),
+  ];
+  return (
+    <fieldset disabled={disabled} style={{ border: 0, margin: '0 0 0.9rem', padding: 0 }}>
+      <legend style={{ marginBottom: '0.35rem' }}>Recipient permissions</legend>
+      {options.map(([name, title]) => (
+        <label key={name} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.35rem' }}>
+          <input type="checkbox" checked={value[name]} disabled={name === 'download' && !enableDownload}
+            onChange={event => update({ ...value, [name]: event.target.checked })} />
+          {title}
+        </label>
+      ))}
+    </fieldset>
+  );
 }
 
 export default function ShareModal({ file, onClose, onDemoShareChange, onAccessChange }) {
@@ -22,14 +48,25 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
   const [sharedUsers, setSharedUsers] = useState(() => isDemoSession ? file.sharedWith || [] : []);
   const [loadingUsers, setLoadingUsers] = useState(!isDemoSession);
   const [accessListUnavailable, setAccessListUnavailable] = useState(false);
+  const [permissions, setPermissions] = useState(() => ({
+    ...defaultRecipientPermissions, download: canDownload(file),
+  }));
+  const [canGrantDownload, setCanGrantDownload] = useState(() => canDownload(file));
+  const [editing, setEditing] = useState(null);
+  const busy = sharing || revoking;
 
   useEffect(() => {
     if (isDemoSession) return;
 
     let active = true;
-    fetchSharedUsers(file.fileId)
-      .then((users) => {
-        if (active) setSharedUsers(users);
+    fetchShareAccess(file.fileId)
+      .then(({ users, permissions: current }) => {
+        if (!active) return;
+        setSharedUsers(users);
+        if (file.clientEncrypted && !file.owner && current) {
+          setCanGrantDownload(current.download === true);
+          setPermissions({ ...defaultRecipientPermissions, download: current.download === true });
+        }
       })
       .catch(() => {
         if (active) setAccessListUnavailable(true);
@@ -38,7 +75,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
         if (active) setLoadingUsers(false);
       });
     return () => { active = false; };
-  }, [file.fileId, isDemoSession]);
+  }, [file.fileId, file.clientEncrypted, file.owner, isDemoSession]);
 
   const updateAccess = async (request, confirmsChange, applyConfirmedChange) => {
     let users;
@@ -77,7 +114,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
   const handleShare = async (e) => {
     e.preventDefault();
     const target = recipientUsername.trim();
-    if (!target || sharing || revoking) return;
+    if (!target || busy) return;
 
     setSharing(true);
     setMessage(null);
@@ -109,14 +146,15 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
     try {
       const hasRecipient = (users) => users.some((user) => user.username === target);
       await updateAccess(
-        () => shareAPI.shareFile(file.fileId, target),
+        () => shareAPI.shareFile(file.fileId, target, permissions),
         hasRecipient,
-        (users) => hasRecipient(users) ? users : [...users, { username: target }]
+        (users) => hasRecipient(users) ? users : [...users, { username: target, permissions }]
       );
       const msg = `Shared with ${target}`;
       setMessage({ type: 'success', text: msg });
       toast.success(msg);
       setRecipientUsername('');
+      setPermissions({ ...defaultRecipientPermissions, download: canGrantDownload });
     } catch (error) {
       const errMsg = error.response?.data?.error ||
         error.message || 'Could not confirm sharing. Check the access list before retrying.';
@@ -149,7 +187,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
       await updateAccess(
         () => shareAPI.revokeAccess(file.fileId, username),
         (users) => !users.some((user) => user.username === username),
-        (users) => users.filter((user) => user.username !== username)
+        (users) => users.filter((user) => user.username !== username && user.delegatedBy !== username)
       );
       toast.success(`Access revoked for ${username}`);
       setRevokeTarget(null);
@@ -160,6 +198,29 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
       toast.error(errMsg);
     } finally {
       setRevoking(false);
+    }
+  };
+
+  const savePermissions = async (event) => {
+    event.preventDefault();
+    if (!editing || busy) return;
+    const { username, permissions: next } = editing;
+    setSharing(true);
+    setMessage(null);
+    try {
+      await updateAccess(
+        () => shareAPI.updatePermissions(file.fileId, username, next),
+        (users) => samePermissions(users.find(user => user.username === username)?.permissions, next),
+        (users) => users.filter(user => user.delegatedBy !== username)
+          .map(user => user.username === username ? { ...user, permissions: next } : user),
+      );
+      setEditing(null);
+      setMessage({ type: 'success', text: `Permissions updated for ${username}` });
+    } catch (error) {
+      const detail = error.response?.data?.error || error.message || 'Could not update permissions.';
+      setMessage({ type: 'error', text: detail });
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -183,7 +244,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
           <div className="modal-header">
             <h3>
               <Share2 size={18} />
-              Share & Manage Access
+              {file.owner ? 'Share & Manage Access' : 'Reshare file'}
             </h3>
             <button className="modal-close" onClick={onClose} aria-label="Close">
               <X size={15} />
@@ -210,11 +271,15 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
               <button
                 type="submit"
                 className="btn-primary"
-                disabled={sharing || revoking || loadingUsers || !recipientUsername.trim()}
+                disabled={busy || loadingUsers || (!file.owner && accessListUnavailable) || !recipientUsername.trim()}
               >
                 {sharing ? <div className="btn-spinner" /> : <><UserPlus size={15} /> Share</>}
               </button>
             </div>
+            {file.clientEncrypted && (
+              <GrantOptions value={permissions} update={setPermissions} owner={file.owner}
+                enableDownload={canGrantDownload} disabled={busy || loadingUsers} />
+            )}
           </form>
 
           {message && (
@@ -243,7 +308,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
                 letterSpacing: '0.06em',
               }}
             >
-              People with access ({sharedUsers.length})
+              {file.owner ? 'People with access' : 'Recipients you added'} ({sharedUsers.length})
             </h4>
 
             {loadingUsers ? (
@@ -256,7 +321,7 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
               </p>
             ) : sharedUsers.length === 0 ? (
               <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.6rem' }}>
-                Only you currently have access to this encrypted file.
+                {file.owner ? 'Only you currently have access to this encrypted file.' : 'You have not shared this file yet.'}
               </p>
             ) : (
               <ul className="shared-users-list">
@@ -268,10 +333,27 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
                       </div>
                       <div>
                         <span className="shared-user-name">{u.username}</span>
-                        <span className="shared-user-email">{u.email || 'Authorized recipient'}</span>
+                        <span className="shared-user-email">
+                          {u.email || (u.delegatedBy ? `Shared by ${u.delegatedBy}` : 'Authorized recipient')}
+                        </span>
+                        {u.permissions && (
+                          <span className="shared-user-email">
+                            {[
+                              u.permissions.download ? 'Download' : 'File details',
+                              u.permissions.reshare && 'Reshare',
+                              u.permissions.deleteForEveryone && 'Delete for everyone',
+                            ].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <button
+                    {file.owner && file.clientEncrypted && !u.delegatedBy && (
+                      <button type="button" className="btn-secondary" disabled={busy}
+                        onClick={() => setEditing({ username: u.username, permissions: u.permissions ?? defaultRecipientPermissions })}>
+                        Edit permissions
+                      </button>
+                    )}
+                    {file.owner && <button
                       type="button"
                       className="btn-danger"
                       style={{ padding: '0.32rem 0.65rem', fontSize: '0.75rem' }}
@@ -279,12 +361,23 @@ export default function ShareModal({ file, onClose, onDemoShareChange, onAccessC
                       onClick={() => setRevokeTarget(u.username)}
                     >
                       Revoke
-                    </button>
+                    </button>}
                   </li>
                 ))}
               </ul>
             )}
           </div>
+          {editing && (
+            <form onSubmit={savePermissions} style={{ marginTop: '1rem' }}>
+              <p>Editing access for {editing.username}. Saving removes shares they added.</p>
+              <GrantOptions value={editing.permissions} update={next => setEditing({ ...editing, permissions: next })}
+                owner disabled={busy} />
+              <button className="btn-primary" type="submit" disabled={busy ||
+                samePermissions(sharedUsers.find(user => user.username === editing.username)?.permissions ??
+                  defaultRecipientPermissions, editing.permissions)}>Save permissions</button>
+              <button className="btn-secondary" type="button" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+            </form>
+          )}
         </motion.div>
       </motion.div>
 

@@ -38,8 +38,14 @@ final class EncryptedFileSignatures {
     }
 
     byte[] grantBytes(Manifest manifest, String digest, Envelope envelope) {
-        return encode("CloudVault E2EE grant v1", manifest.fileUid(), manifest.version(), digest,
-                envelope.username(), envelope.enc(), envelope.ciphertext());
+        if (envelope.legacy()) {
+            return encode("CloudVault E2EE grant v1", manifest.fileUid(), manifest.version(), digest,
+                    envelope.username(), envelope.enc(), envelope.ciphertext());
+        }
+        return encode("CloudVault E2EE grant v2", manifest.fileUid(), manifest.version(), digest,
+                envelope.username(), envelope.enc(), envelope.ciphertext(), envelope.issuer(), envelope.delegatedBy(),
+                envelope.permissions().download(), envelope.permissions().reshare(),
+                envelope.permissions().deleteForEveryone());
     }
 
     byte[] deletionBytes(String uid, Deletion deletion) {
@@ -81,6 +87,12 @@ final class EncryptedFileSignatures {
         decode(envelope.enc(), 32);
         decode(envelope.ciphertext(), 48);
         decode(envelope.signature(), 64);
+        if (!envelope.legacy()) {
+            require(safeText(envelope.issuer(), 50) && envelope.permissions() != null
+                    && envelope.permissions().complete(), "Invalid signed grant permissions");
+            require(envelope.delegatedBy() == null || safeText(envelope.delegatedBy(), 50),
+                    "Invalid sharing delegation");
+        }
     }
 
     void validateUid(String uid) {

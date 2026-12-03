@@ -10,6 +10,7 @@ import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { fileAPI, researchFiles } from '../services/api';
 import { formatFileSize } from '../utils/formatFileSize';
+import { canDeleteForEveryone, canDownload } from '../utils/filePermissions';
 import { loadDemoFiles, saveDemoFiles } from '../config/demoMode';
 import NetworkBackground from '../components/NetworkBackground';
 import FileTable from '../components/FileTable';
@@ -17,6 +18,7 @@ import UploadModal from '../components/UploadModal';
 import ShareModal from '../components/ShareModal';
 import FileDetailsModal from '../components/FileDetailsModal';
 import AuditHistory from '../components/AuditHistory';
+import KeyRecoveryPanel from '../components/KeyRecoveryPanel';
 
 const pageVariants = {
   initial: { opacity: 0, y: 6 },
@@ -217,6 +219,10 @@ export default function DashboardPage() {
   };
 
   const handleDownload = async (file) => {
+    if (!canDownload(file)) {
+      toast.error('The owner has disabled downloading for your access.');
+      return;
+    }
     if (isDemoSession) {
       setDownloading(file.fileId);
       setTimeout(() => {
@@ -279,7 +285,11 @@ export default function DashboardPage() {
   };
 
   const handleDelete = async (file) => {
-    if (!confirm(`Delete "${file.originalFilename}"? This action cannot be undone.`)) return;
+    if (!canDeleteForEveryone(file)) return;
+    const warning = file.clientEncrypted
+      ? `Delete "${file.originalFilename}" for everyone? This removes access for the owner and all recipients. This action cannot be undone.`
+      : `Delete "${file.originalFilename}"? This action cannot be undone.`;
+    if (!confirm(warning)) return;
 
     if (isDemoSession) {
       const updatedMy = myFiles.filter((f) => f.fileId !== file.fileId);
@@ -291,17 +301,21 @@ export default function DashboardPage() {
 
     try {
       await fileAPI.deleteFile(file.fileId);
-      toast.success(`"${file.originalFilename}" deleted`);
+      toast.success(file.clientEncrypted ? `"${file.originalFilename}" deleted for everyone` : `"${file.originalFilename}" deleted`);
       loadFiles();
     } catch (error) {
       toast.error('Failed to delete: ' + (error.response?.data?.error || error.message));
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    toast.success('Signed out');
-    navigate('/login');
+  const handleLogout = async () => {
+    try {
+      await logout();
+      toast.success('Signed out');
+      navigate('/login');
+    } catch {
+      toast.error('Could not sign out. Try again.');
+    }
   };
 
   const currentPath = location.pathname;
@@ -726,6 +740,8 @@ export default function DashboardPage() {
                   emptyTitle="Nothing shared with you yet"
                   emptyMessage="Files shared with your account will appear here."
                   onDownload={handleDownload}
+                  onShare={(f) => setShareTarget(f)}
+                  onDelete={handleDelete}
                   onInspect={(f) => setInspectTarget(f)}
                   downloading={downloading}
                   showOwnerColumn
@@ -849,6 +865,7 @@ export default function DashboardPage() {
                       </button>
                     </div>
                   </div>
+                  {!isDemoSession && user?.provider !== 'supabase' && <KeyRecoveryPanel />}
                 </div>
               </>
             )}

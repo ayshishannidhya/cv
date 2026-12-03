@@ -10,6 +10,7 @@ const KDF = { m: 65536, t: 3, p: 4, dkLen: 32 };
 
 let databasePromise;
 let activeIdentity;
+let unlockedVault;
 let unlockGeneration = 0;
 
 function openDatabase() {
@@ -113,34 +114,29 @@ async function newVault(username, password) {
   }
 }
 
-async function openVault(username, password, vault, derivedKey) {
-  let payload;
-  try {
-    const key = derivedKey ?? await vaultKey(password, vault.salt);
-    payload = new Uint8Array(await crypto.subtle.decrypt(vaultCipher(username, vault.nonce), key, vault.wrapped));
-    const lengthView = new DataView(payload.buffer);
-    const encryptionEnd = 68 + lengthView.getUint16(0);
-    if (payload.length !== encryptionEnd + lengthView.getUint16(2)) throw new Error('Invalid key lengths.');
+async function importIdentity(username, payload) {
+  if (payload.byteLength < 69) throw new Error('Invalid key lengths.');
+  const lengthView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const encryptionEnd = 68 + lengthView.getUint16(0);
+  if (payload.length !== encryptionEnd + lengthView.getUint16(2)) throw new Error('Invalid key lengths.');
+  const publicEncryption = payload.subarray(4, 36);
+  const publicSigning = payload.subarray(36, 68);
+  const [publicKey, privateKey, signingPrivateKey] = await Promise.all([
+    crypto.subtle.importKey('raw', publicEncryption, X25519, true, []),
+    crypto.subtle.importKey('pkcs8', payload.subarray(68, encryptionEnd), X25519, false, ['deriveBits']),
+    crypto.subtle.importKey('pkcs8', payload.subarray(encryptionEnd), ED25519, false, ['sign']),
+  ]);
+  return Object.freeze({
+    username,
+    encryptionKey: encodeBase64(publicEncryption),
+    signingKey: encodeBase64(publicSigning),
+    encryptionKeyPair: Object.freeze({ publicKey, privateKey }),
+    signingPrivateKey,
+  });
+}
 
-    const publicEncryption = payload.subarray(4, 36);
-    const publicSigning = payload.subarray(36, 68);
-    const [publicKey, privateKey, signingPrivateKey] = await Promise.all([
-      crypto.subtle.importKey('raw', publicEncryption, X25519, true, []),
-      crypto.subtle.importKey('pkcs8', payload.subarray(68, encryptionEnd), X25519, false, ['deriveBits']),
-      crypto.subtle.importKey('pkcs8', payload.subarray(encryptionEnd), ED25519, false, ['sign']),
-    ]);
-    return Object.freeze({
-      username,
-      encryptionKey: encodeBase64(publicEncryption),
-      signingKey: encodeBase64(publicSigning),
-      encryptionKeyPair: Object.freeze({ publicKey, privateKey }),
-      signingPrivateKey,
-    });
-  } catch {
-    throw new Error('Could not unlock the browser key vault. Use the password that created it.');
-  } finally {
-    payload?.fill(0);
-  }
+async function unwrapVault(username, key, vault) {
+  return new Uint8Array(await crypto.subtle.decrypt(vaultCipher(username, vault.nonce), key, vault.wrapped));
 }
 
 export async function unlockIdentity(username, password, { create = true } = {}) {
@@ -148,6 +144,7 @@ export async function unlockIdentity(username, password, { create = true } = {})
   if (typeof password !== 'string' || !password) throw new Error('A password is required to unlock CloudVault keys.');
   const generation = ++unlockGeneration;
   activeIdentity = undefined;
+  unlockedVault = undefined;
   let vault = await read(VAULT_STORE, username);
   let derivedKey;
   if (!vault && create) {
@@ -156,9 +153,21 @@ export async function unlockIdentity(username, password, { create = true } = {})
     if (vault === candidate.vault) derivedKey = candidate.key;
   }
   if (!vault) return null;
-  const identity = await openVault(username, password, vault, derivedKey);
-  if (generation === unlockGeneration) activeIdentity = identity;
-  return identity;
+  let payload;
+  try {
+    const key = derivedKey ?? await vaultKey(password, vault.salt);
+    payload = await unwrapVault(username, key, vault);
+    const identity = await importIdentity(username, payload);
+    if (generation === unlockGeneration) {
+      activeIdentity = identity;
+      unlockedVault = { key, vault };
+    }
+    return identity;
+  } catch {
+    throw new Error('Could not unlock the browser key vault. Use the password that created it.');
+  } finally {
+    payload?.fill(0);
+  }
 }
 
 export function getIdentity(username) {
@@ -168,6 +177,103 @@ export function getIdentity(username) {
 export function lockIdentity() {
   unlockGeneration++;
   activeIdentity = undefined;
+  unlockedVault = undefined;
+}
+
+function recoveryCipher(username, iv) {
+  return { name: 'AES-GCM', iv, additionalData: encodeTuple(['CloudVault recovery v1', username]) };
+}
+
+export async function exportRecoveryBackup(username) {
+  const identity = getIdentity(username);
+  const source = unlockedVault;
+  if (!identity || !source) throw new Error('Sign in on this browser to unlock your original key vault first.');
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  let payload;
+  try {
+    const key = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt']);
+    payload = await unwrapVault(username, source.key, source.vault);
+    const ciphertext = await crypto.subtle.encrypt(recoveryCipher(username, nonce), key, payload);
+    if (identity !== getIdentity(username)) throw new Error('Your session changed during backup.');
+    return {
+      code: encodeBase64(secret),
+      backup: { version: 1, username, nonce: encodeBase64(nonce), ciphertext: encodeBase64(ciphertext) },
+    };
+  } finally {
+    secret.fill(0);
+    payload?.fill(0);
+  }
+}
+
+async function verifyRecoveredPairs(identity, witnessed) {
+  if (identity.encryptionKey !== witnessed?.encryptionKey || identity.signingKey !== witnessed?.signingKey) {
+    throw new Error('This backup does not match the enrolled keys for this account.');
+  }
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const [signingPublic, ephemeral, signature] = await Promise.all([
+    crypto.subtle.importKey('raw', decodeBase64(witnessed.signingKey, 32), ED25519, false, ['verify']),
+    crypto.subtle.generateKey(X25519, false, ['deriveBits']),
+    crypto.subtle.sign(ED25519, identity.signingPrivateKey, challenge),
+  ]);
+  const [signatureValid, fromVault, fromWitness] = await Promise.all([
+    crypto.subtle.verify(ED25519, signingPublic, signature, challenge),
+    crypto.subtle.deriveBits({ name: X25519.name, public: ephemeral.publicKey }, identity.encryptionKeyPair.privateKey, 256),
+    crypto.subtle.deriveBits({ name: X25519.name, public: identity.encryptionKeyPair.publicKey }, ephemeral.privateKey, 256),
+  ]);
+  const actual = new Uint8Array(fromVault);
+  const expected = new Uint8Array(fromWitness);
+  let difference = 0;
+  for (let index = 0; index < actual.length; index++) difference |= actual[index] ^ expected[index];
+  actual.fill(0);
+  expected.fill(0);
+  if (!signatureValid || difference) throw new Error('The private keys in this backup do not match the enrolled identity.');
+}
+
+export async function restoreRecoveryBackup(username, password, backup, code, witnessed, checkSession = () => {}) {
+  requireUsername(username);
+  if (!password || typeof password !== 'string') throw new Error('Enter your current account password.');
+  if (backup?.version !== 1 || backup.username !== username || typeof backup.ciphertext !== 'string' ||
+      backup.ciphertext.length > 2048) {
+    throw new Error('Choose a recovery backup for the current CloudVault account.');
+  }
+  const generation = ++unlockGeneration;
+  let secret;
+  let payload;
+  try {
+    try {
+      secret = decodeBase64(code?.trim(), 32);
+      const nonce = decodeBase64(backup.nonce, 12);
+      const key = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['decrypt']);
+      payload = new Uint8Array(await crypto.subtle.decrypt(recoveryCipher(username, nonce), key,
+        decodeBase64(backup.ciphertext)));
+    } catch {
+      throw new Error('Could not open the backup. Check the recovery code and backup file.');
+    }
+    const identity = await importIdentity(username, payload);
+    await verifyRecoveredPairs(identity, witnessed);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const key = await vaultKey(password, salt);
+    const wrapped = await crypto.subtle.encrypt(vaultCipher(username, nonce), key, payload);
+    const vault = { salt, nonce, wrapped };
+    const database = await openDatabase();
+    checkSession();
+    if (generation !== unlockGeneration) throw new Error('Your session changed during recovery.');
+    await new Promise((resolve, reject) => {
+      const transaction = database.transaction(VAULT_STORE, 'readwrite');
+      transaction.objectStore(VAULT_STORE).put(vault, username);
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error ?? new Error('The browser could not restore the key vault.'));
+    });
+    if (generation !== unlockGeneration) throw new Error('Your session changed during recovery.');
+    activeIdentity = identity;
+    unlockedVault = { key, vault };
+    return identity;
+  } finally {
+    secret?.fill(0);
+    payload?.fill(0);
+  }
 }
 
 export async function verifyKeyPin(username, published, witnessed) {

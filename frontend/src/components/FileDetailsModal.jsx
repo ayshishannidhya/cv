@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { FileText, Lock, X, Download, Share2, Shield } from 'lucide-react';
 import { formatFileSize } from '../utils/formatFileSize';
 import { fileAPI, researchFiles } from '../services/api';
+import { canDownload, canShare } from '../utils/filePermissions';
 
 const resultLabels = {
   'sample-verified': 'First encrypted chunk verified',
@@ -44,7 +45,7 @@ export default function FileDetailsModal({ file, onClose, onDownload, onShare })
   };
 
   const signedRootVerified = check?.status === 'sample-verified' || check?.status === 'verified';
-  let integrityLabel = file.isDemo ? 'Unavailable in demo' : 'Unchecked';
+  let integrityLabel = file.isDemo ? 'Unavailable in demo' : canDownload(file) ? 'Unchecked' : 'Download permission required';
   if (checking) integrityLabel = 'Checking…';
   if (error) integrityLabel = 'Check failed';
   if (check) integrityLabel = resultLabels[check.status];
@@ -144,13 +145,13 @@ export default function FileDetailsModal({ file, onClose, onDownload, onShare })
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '0.5rem' }}>
-          {!file.isDemo && (
+          {!file.isDemo && canDownload(file) && (
             <button type="button" className="btn-secondary" onClick={verifyMerkle} disabled={checking}>
               <Shield size={14} />
               Verify Merkle
             </button>
           )}
-          {file.owner && onShare && (
+          {canShare(file) && onShare && (
             <button
               type="button"
               className="btn-secondary"
@@ -160,12 +161,13 @@ export default function FileDetailsModal({ file, onClose, onDownload, onShare })
               }}
             >
               <Share2 size={14} />
-              Share
+              {file.owner ? 'Share' : 'Reshare'}
             </button>
           )}
           <button
             type="button"
             className="btn-primary"
+            disabled={!canDownload(file)}
             onClick={() => {
               onDownload(file);
               onClose();

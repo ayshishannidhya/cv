@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import { clearLocalSession, restoreLocalSession, saveLocalSession } from '../services/localSession';
-import { researchFiles } from '../services/api';
+import { clearLocalSession, saveLocalSession } from '../services/localSession';
+import { authAPI, researchFiles } from '../services/api';
 import { lockIdentity } from '../crypto/clientCrypto';
 import { isDemoModeEnabled, DEMO_SESSION_KEY, createDemoUserSession } from '../config/demoMode';
 import { isSupabaseConfigured } from '../../../auth-system/config/supabaseClient';
@@ -60,11 +60,16 @@ export function AuthProvider({ children }) {
         }
       }
 
-      const backendSession = restoreLocalSession();
-      if (mounted && backendSession) {
-        setToken(backendSession.token);
-        setUser(backendSession.user);
-        setIsDemoSession(false);
+      try {
+        const { data } = await authAPI.session();
+        if (mounted) {
+          const profile = { username: data.username, userId: data.userId };
+          saveLocalSession(profile);
+          setUser(profile);
+          setIsDemoSession(false);
+        }
+      } catch {
+        if (mounted) clearLocalSession();
       }
 
       if (mounted) setLoading(false);
@@ -109,7 +114,7 @@ export function AuthProvider({ children }) {
     if (userData?.provider === 'supabase') {
       clearLocalSession();
     } else {
-      saveLocalSession(tokenValue, userData);
+      saveLocalSession(userData);
       if (password) {
         try {
           await researchFiles.prepareIdentity(userData.username, password);
@@ -138,6 +143,13 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
+    if (user && !isDemoSession && user.provider !== 'supabase') {
+      try {
+        await authAPI.logout();
+      } catch (error) {
+        if (error.response?.status !== 401) throw error;
+      }
+    }
     lockIdentity();
     clearLocalSession();
     sessionStorage.removeItem(DEMO_SESSION_KEY);
@@ -147,7 +159,7 @@ export function AuthProvider({ children }) {
     setIsDemoSession(false);
   };
 
-  const isAuthenticated = !!token && (user?.provider !== 'supabase' || Boolean(user?.emailVerified));
+  const isAuthenticated = !!user && (user.provider !== 'supabase' || (!!token && Boolean(user.emailVerified)));
 
   return (
     <AuthContext.Provider

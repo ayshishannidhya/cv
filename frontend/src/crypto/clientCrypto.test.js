@@ -7,6 +7,7 @@ import {
   decryptChunk, decryptVersion, deletionDigest, encryptVersion, getIdentity, grantEnvelope, lockIdentity, openEnvelope,
   signDeletion, unlockIdentity, verifyChunkProof, verifyDescriptor, verifyKeyPin,
 } from './clientCrypto.js';
+import { exportRecoveryBackup, restoreRecoveryBackup } from './identity.js';
 
 const password = 'a browser vault example password';
 let owner;
@@ -92,6 +93,52 @@ test('independent key mismatch and later fingerprint replacement fail closed', a
   await assert.rejects(verifyKeyPin(owner.username, recipient, recipient), /fingerprint changed/);
 });
 
+test('an offline backup restores the same keys, rejects bad codes and rewraps with the current password', async () => {
+  const original = await unlockIdentity('backup-test', password);
+  const { backup, code } = await exportRecoveryBackup(original.username);
+  const newPassword = 'a replacement account password';
+  assert.equal(code.length, 43);
+  assert(!JSON.stringify(backup).includes(code));
+  lockIdentity();
+  await assert.rejects(restoreRecoveryBackup(original.username, newPassword, backup, 'bad code', original),
+    /check the recovery code/i);
+  await assert.rejects(restoreRecoveryBackup(original.username, newPassword, backup, code, owner),
+    /enrolled keys/i);
+  const restored = await restoreRecoveryBackup(original.username, newPassword, backup, code, original);
+  assert.equal(restored.encryptionKey, original.encryptionKey);
+  assert.equal(restored.signingKey, original.signingKey);
+  await assert.rejects(crypto.subtle.exportKey('pkcs8', restored.signingPrivateKey));
+  lockIdentity();
+  const reopened = await unlockIdentity(original.username, newPassword, { create: false });
+  assert.equal(reopened.signingKey, original.signingKey);
+});
+
+test('a signed reshare requires its owner-signed parent and cannot expand its permissions', async () => {
+  const uploaded = await encryptVersion(new File(['delegated'], 'file.txt'), owner);
+  const { descriptor, digest, fileKey } = uploaded;
+  const parent = await grantEnvelope(descriptor.manifest, digest, fileKey, owner, recipient, {
+    permissions: { download: true, reshare: true, deleteForEveryone: true },
+  });
+  const grant = await grantEnvelope(descriptor.manifest, digest, fileKey, recipient, retained, {
+    delegatedBy: recipient.username,
+    permissions: { download: true, reshare: false, deleteForEveryone: false },
+  });
+  const resolveKeys = async name => {
+    assert.equal(name, recipient.username);
+    return recipient;
+  };
+  const current = { ...descriptor, envelope: grant, grantParent: parent };
+  const opened = await openEnvelope(current, retained, owner, witness(uploaded), resolveKeys);
+  assert.deepEqual(opened.fileKey, fileKey);
+  await assert.rejects(openEnvelope({ ...current, grantParent: null }, retained, owner, witness(uploaded), resolveKeys),
+    /owner authorization/i);
+  await assert.rejects(openEnvelope({ ...current, envelope: { ...grant, permissions: {
+    ...grant.permissions, deleteForEveryone: true,
+  } } }, retained, owner, witness(uploaded), resolveKeys), /owner authorization/i);
+  opened.fileKey.fill(0);
+  fileKey.fill(0);
+});
+
 test('empty files have one authenticatable chunk and a reproducible Merkle root', async () => {
   const empty = await encryptVersion(new File([], 'empty.txt'), owner);
   const bytes = Buffer.from(await empty.ciphertext.arrayBuffer());
@@ -173,7 +220,7 @@ test('versioned revoke requires a new key, excludes revoked grants and rejects r
     .update(JSON.stringify(['CloudVault E2EE delete v1', fileUid, 2, next.digest]))
     .update(Buffer.from(deletion.signature, 'base64url')).digest('hex');
   assert.equal(await deletionDigest(fileUid, deletion), tombstoneHash);
-  await assert.rejects(signDeletion(next.descriptor.manifest, next.digest, retained), /only the owner/i);
+  await assert.rejects(signDeletion(next.descriptor.manifest, next.digest, retained), /does not allow deletion/i);
   result.fileKey.fill(0);
   old.fileKey.fill(0);
   next.fileKey.fill(0);

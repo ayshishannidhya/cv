@@ -1,28 +1,43 @@
 import axios from 'axios';
-import { clearLocalSession, getLocalToken } from './localSession';
+import { clearLocalSession, restoreLocalSession } from './localSession';
 import { createResearchFiles } from './researchFiles';
 
 const API = axios.create({
   baseURL: '/api',
   timeout: 120000,
+  withCredentials: true,
 });
 
-// Attach JWT token to every request
-API.interceptors.request.use((config) => {
-  const token = getLocalToken();
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+let csrfChallenge;
+
+function csrfToken() {
+  if (!csrfChallenge) {
+    const pending = API.get('/auth/csrf').then(({ data }) => data);
+    csrfChallenge = pending;
+    pending.catch(() => {
+      if (csrfChallenge === pending) csrfChallenge = undefined;
+    });
+  }
+  return csrfChallenge;
+}
+
+API.interceptors.request.use(async (config) => {
+  if (['post', 'put', 'patch', 'delete'].includes(config.method)) {
+    const { headerName, token } = await csrfToken();
+    config.headers.set(headerName, token);
   }
   return config;
 });
 
-// Handle 401 responses (expired/invalid token)
 API.interceptors.response.use(
   (response) => response,
   (error) => {
-    const token = getLocalToken();
-    const requestAuthorization = error.config?.headers?.get?.('Authorization');
-    if (error.response?.status === 401 && token && requestAuthorization === 'Bearer ' + token) {
+    const config = error.config;
+    if (error.response?.data?.code === 'csrf_invalid' && config && !config.cloudVaultCsrfRetry) {
+      csrfChallenge = undefined;
+      return API.request({ ...config, cloudVaultCsrfRetry: true });
+    }
+    if (error.response?.status === 401 && restoreLocalSession() && !config?.url?.startsWith('/auth/')) {
       clearLocalSession();
       window.location.href = '/login';
     }
@@ -30,16 +45,27 @@ API.interceptors.response.use(
   }
 );
 
+async function changeBrowserSession(path, payload) {
+  try {
+    return await API.post(path, payload);
+  } finally {
+    csrfChallenge = undefined;
+  }
+}
+
 // ==========================================
 // Auth API
 // ==========================================
 
 export const authAPI = {
-  register: (data) => API.post('/auth/register', data),
-  login: (data) => API.post('/auth/login', data),
+  register: (data) => changeBrowserSession('/auth/session/register', data),
+  login: (data) => changeBrowserSession('/auth/session/login', data),
+  logout: () => changeBrowserSession('/auth/session/logout'),
+  session: () => API.get('/auth/session'),
+  verifyPassword: (password) => API.post('/auth/session/verify-password', { password }),
 };
 
-export const researchFiles = createResearchFiles(API);
+export const researchFiles = createResearchFiles(API, authAPI.verifyPassword);
 
 // ==========================================
 // File API
@@ -69,9 +95,12 @@ export const fileAPI = {
 // ==========================================
 
 export const shareAPI = {
-  shareFile: (fileId, recipientUsername) =>
-    typeof fileId === 'string' ? researchFiles.shareFile(fileId, recipientUsername)
+  shareFile: (fileId, recipientUsername, permissions) =>
+    typeof fileId === 'string' ? researchFiles.shareFile(fileId, recipientUsername, permissions)
       : API.post('/share', { fileId, recipientUsername }),
+
+  updatePermissions: (fileId, recipientUsername, permissions) =>
+    researchFiles.updatePermissions(fileId, recipientUsername, permissions),
 
   revokeAccess: (fileId, recipientUsername) =>
     typeof fileId === 'string' ? researchFiles.revokeAccess(fileId, recipientUsername)

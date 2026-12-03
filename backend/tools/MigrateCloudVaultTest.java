@@ -54,7 +54,9 @@ public final class MigrateCloudVaultTest {
             """
             CREATE TABLE client_encrypted_grants (
                 id varchar(115) PRIMARY KEY, file_uid varchar(36), version_digest varchar(64), username varchar(50),
-                enc varchar(43), ciphertext varchar(64), signature varchar(86)
+                enc varchar(43), ciphertext varchar(64), signature varchar(86), issuer varchar(50),
+                delegated_by varchar(50), allow_download boolean, allow_reshare boolean,
+                allow_delete_for_everyone boolean
             )
             """);
 
@@ -96,6 +98,12 @@ public final class MigrateCloudVaultTest {
                     ResultSet rows = statement.executeQuery("SELECT id, original_filename, merkle_root FROM encrypted_files")) {
                 check(rows.next() && rows.getLong(1) == 31 && rows.getString(2).equals("résumé.txt")
                         && rows.getString(3).equals("0123456789abcdef"), "Legacy file metadata changed");
+            }
+            try (Statement statement = target.createStatement();
+                    ResultSet rows = statement.executeQuery("SELECT issuer, allow_download, allow_reshare,"
+                            + " allow_delete_for_everyone FROM client_encrypted_grants")) {
+                check(rows.next() && rows.getString(1).equals("alex") && rows.getBoolean(2)
+                        && !rows.getBoolean(3) && rows.getBoolean(4), "Signed grant permission metadata changed");
             }
             try (Statement statement = target.createStatement();
                     ResultSet rows = statement.executeQuery("INSERT INTO encrypted_files (original_filename) VALUES ('next') RETURNING id")) {
@@ -175,7 +183,10 @@ public final class MigrateCloudVaultTest {
                 INSERT INTO client_encrypted_versions VALUES
                 ('digest', 'uid', 1, '{"format": "test"}', 'test-signature', 'blob', 'test-merkle-index', CURRENT_TIMESTAMP)
                 """,
-                "INSERT INTO client_encrypted_grants VALUES ('digest:alex', 'uid', 'digest', 'alex', 'enc', 'key', 'signature')");
+                """
+                INSERT INTO client_encrypted_grants VALUES
+                ('digest:alex', 'uid', 'digest', 'alex', 'enc', 'key', 'signature', 'alex', NULL, TRUE, FALSE, TRUE)
+                """);
         for (String sql : statements) execute(source, sql);
     }
 

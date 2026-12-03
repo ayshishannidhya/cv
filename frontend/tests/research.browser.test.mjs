@@ -48,8 +48,20 @@ async function share(page, username) {
 }
 
 async function apiGet(page, url) {
-  const token = await page.evaluate(() => sessionStorage.getItem('jwt_token'));
-  return page.request.get(new URL(url, page.url()).href, { headers: { Authorization: 'Bearer ' + token } });
+  return page.request.get(new URL(url, page.url()).href);
+}
+
+async function fileAction(page, action) {
+  await fileRow(page).getByTitle('More options').click();
+  const button = page.getByRole('button', { name: action, exact: true });
+  await button.waitFor({ state: 'visible' });
+  await button.press('Enter');
+}
+
+async function workspacePage(page, name) {
+  const navigation = page.getByRole('button', { name: 'Toggle navigation' });
+  if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
+  await page.locator('.sidebar.open').getByRole('button', { name, exact: true }).click();
 }
 
 async function tryDownload(page, fileId) {
@@ -93,8 +105,8 @@ test('client-encrypted sharing, proofs, revocation, and tamper rejection over re
     assert(!bytes.includes(marker), 'The stored payload is ciphertext');
 
     await owner.getByRole('button', { name: 'Close modal' }).click();
-    await fileRow(owner).getByTitle('More options').click();
-    await owner.getByRole('button', { name: 'File details' }).click();
+    await owner.locator('.modal-overlay').waitFor({ state: 'hidden' });
+    await fileAction(owner, 'File details');
     await owner.getByRole('button', { name: 'Verify Merkle' }).click();
     await owner.getByText('First encrypted chunk verified', { exact: true }).waitFor();
     await owner.getByText(manifest.root, { exact: true }).waitFor();
@@ -170,6 +182,7 @@ test('client-encrypted sharing, proofs, revocation, and tamper rejection over re
     }
 
     await retained.evaluate(() => sessionStorage.clear());
+    await retained.context().clearCookies();
     await retained.goto(app + '/login');
     await retained.locator('#login-username').fill(retainedName);
     await retained.locator('#login-password').fill(password);
@@ -195,6 +208,101 @@ test('client-encrypted sharing, proofs, revocation, and tamper rejection over re
     assert(large.matches, 'The 48 MiB browser round trip matches the original SHA-256 digest');
     assert.equal((await (await fetch(witness + '/heads/' + large.id)).json()).deleted, true);
     assert.equal((await apiGet(owner, '/api/e2ee/files/' + large.id)).status(), 404);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('owner-selected permissions, offline key recovery, and recipient deletion over real HTTP', { timeout: 180_000 }, async () => {
+  const app = localOrigin('CLOUDVAULT_TEST_APP_URL');
+  const witness = localOrigin('CLOUDVAULT_TEST_WITNESS_URL');
+  const browser = await chromium.launch({ executablePath: process.env.CLOUDVAULT_CHROME_PATH });
+  try {
+    const suffix = randomUUID().slice(0, 8);
+    const password = 'Browser-test-' + suffix + '-b9#K2';
+    const ownerName = 'recovery-owner-' + suffix;
+    const delegateName = 'share-delegate-' + suffix;
+    const childName = 'share-child-' + suffix;
+    const owner = await register(browser, app, witness, ownerName, password);
+    const delegate = await register(browser, app, witness, delegateName, password);
+    const child = await register(browser, app, witness, childName, password);
+    const cookies = await owner.context().cookies(app + '/api/auth/session');
+    assert(cookies.some(cookie => cookie.name === 'CLOUDVAULT_SESSION' && cookie.httpOnly));
+
+    await owner.getByRole('button', { name: 'Upload File', exact: true }).first().click();
+    const [upload] = await Promise.all([
+      owner.waitForResponse(r => r.request().method() === 'POST' && r.url() === app + '/api/e2ee/files'),
+      owner.locator('input[type=file]').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: contents }),
+    ]);
+    assert.equal(upload.status(), 200, await upload.text());
+    const { manifest } = await upload.json();
+    const filePath = '/api/e2ee/files/' + manifest.fileUid;
+    await owner.getByRole('button', { name: 'Close modal' }).click();
+    await fileRow(owner).getByTitle('Share & Manage Access').click();
+    await owner.getByRole('checkbox', { name: 'Allow download' }).uncheck();
+    await owner.getByRole('checkbox', { name: 'Allow resharing' }).check();
+    await owner.getByRole('checkbox', { name: 'Allow delete for everyone' }).check();
+    await share(owner, delegateName);
+
+    assert.equal((await apiGet(delegate, filePath + '/content?version=1')).status(), 403);
+    assert.equal((await apiGet(delegate, filePath + '/chunks/0?version=1')).status(), 403);
+    await delegate.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await fileRow(delegate).getByTitle('Reshare file').click();
+    await share(delegate, childName);
+    assert.equal((await apiGet(child, filePath + '/content?version=1')).status(), 403);
+    await delegate.getByRole('button', { name: 'Close', exact: true }).click();
+
+    await owner.locator('.shared-user-item').filter({ hasText: delegateName })
+      .getByRole('button', { name: 'Edit permissions' }).click();
+    await owner.getByRole('checkbox', { name: 'Allow download' }).last().check();
+    await owner.getByRole('button', { name: 'Save permissions' }).click();
+    await owner.getByText('Permissions updated for ' + delegateName).waitFor();
+    assert.equal((await apiGet(child, filePath)).status(), 403);
+    await owner.getByRole('button', { name: 'Close', exact: true }).click();
+
+    await delegate.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await fileRow(delegate).getByTitle('Reshare file').click();
+    await delegate.getByRole('checkbox', { name: 'Allow download' }).check();
+    await share(delegate, childName);
+    await delegate.getByRole('button', { name: 'Close', exact: true }).click();
+    await child.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal((await apiGet(child, filePath + '/content?version=2')).status(), 200);
+    await download(child);
+
+    await workspacePage(owner, 'Settings');
+    const [backup] = await Promise.all([
+      owner.waitForEvent('download'),
+      owner.getByRole('button', { name: 'Download encrypted key backup' }).click(),
+    ]);
+    const code = await owner.locator('[aria-label="Recovery code"]').innerText();
+    const recoveredContext = await browser.newContext({ acceptDownloads: true });
+    const recovered = await recoveredContext.newPage();
+    await recovered.goto(app + '/login');
+    await recovered.locator('#login-username').fill(ownerName);
+    await recovered.locator('#login-password').fill(password);
+    await recovered.locator('button[type=submit]').click();
+    await openWorkspace(recovered, app);
+    await workspacePage(recovered, 'Settings');
+    await recovered.locator('input[name=backup]').setInputFiles({
+      name: 'cloudvault-key-backup.json',
+      mimeType: 'application/json',
+      buffer: await readFile(await backup.path()),
+    });
+    await recovered.locator('input[name=code]').fill(code);
+    await recovered.locator('input[name=password]').fill(password);
+    await recovered.getByRole('button', { name: 'Restore browser keys' }).click();
+    await recovered.getByText('Browser keys restored. You can now open your encrypted files.').waitFor();
+    await workspacePage(recovered, 'Dashboard');
+    await download(recovered);
+
+    delegate.once('dialog', dialog => dialog.accept());
+    await fileAction(delegate, 'Delete for everyone');
+    await delegate.getByText(/deleted for everyone/).first().waitFor();
+    const head = await (await fetch(witness + '/heads/' + manifest.fileUid)).json();
+    assert.equal(head.version, 3);
+    assert.equal(head.deleted, true);
+    assert.equal((await apiGet(owner, filePath)).status(), 404);
+    assert.equal((await apiGet(child, filePath)).status(), 404);
   } finally {
     await browser.close();
   }

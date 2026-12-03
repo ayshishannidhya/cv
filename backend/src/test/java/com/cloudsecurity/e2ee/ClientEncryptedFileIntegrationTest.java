@@ -5,6 +5,7 @@ import com.cloudsecurity.e2ee.EncryptedFileProtocol.Deletion;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Descriptor;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Envelope;
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Manifest;
+import com.cloudsecurity.e2ee.EncryptedFileProtocol.Permissions;
 import com.cloudsecurity.e2ee.WitnessClient.Head;
 import com.cloudsecurity.e2ee.WitnessClient.Keys;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -250,6 +251,146 @@ class ClientEncryptedFileIntegrationTest {
     }
 
     @Test
+    void metadataOnlyRecipientCannotReadBytesAndCanDeleteWhenExplicitlyAllowed() throws Exception {
+        Account owner = account();
+        Account recipient = account();
+        Account other = account();
+        String uid = uuid();
+        Upload upload = encrypt(owner, uid, 1, "", MESSAGE, null, owner);
+        send(FILES, owner, upload).andExpect(status().isOk());
+        Envelope limited = grantV2(owner, recipient, upload, null, new Permissions(false, false, true));
+        Envelope altered = new Envelope(limited.username(), limited.enc(), limited.ciphertext(), limited.signature(),
+                limited.issuer(), null, Permissions.OWNER);
+        share(uid, owner, altered).andExpect(status().isConflict());
+        share(uid, owner, limited).andExpect(status().isNoContent());
+        share(uid, owner, grant(owner, other, upload.descriptor.manifest(), upload.digest))
+                .andExpect(status().isNoContent());
+        mvc.perform(auth(get(FILE, uid), recipient)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.permissions.download").value(false))
+                .andExpect(jsonPath("$.permissions.deleteForEveryone").value(true))
+                .andExpect(jsonPath("$.envelope").doesNotExist());
+        mvc.perform(auth(get(FILE + "/content", uid), recipient)).andExpect(status().isForbidden());
+        mvc.perform(auth(get(FILE + "/chunks/0", uid), recipient)).andExpect(status().isForbidden());
+        share(uid, recipient, grantV2(recipient, other, upload, recipient.username, Permissions.DOWNLOAD_ONLY))
+                .andExpect(status().isForbidden());
+        deleteAs(uid, other, upload).andExpect(status().isForbidden());
+
+        deleteAs(uid, recipient, upload).andExpect(status().isNoContent());
+        assertThat(heads.get(uid).deleted()).isTrue();
+        assertThat(heads.get(uid).previous()).isEqualTo(upload.digest());
+        mvc.perform(auth(get(FILE, uid), owner)).andExpect(status().isNotFound());
+        mvc.perform(auth(get(FILE + "/content", uid), other)).andExpect(status().isNotFound());
+        assertThat(response(mvc.perform(auth(get("/api/audit"), owner))).path("events").toString())
+                .contains("FILE_DELETED", owner.username, recipient.username);
+    }
+
+    @Test
+    void delegatedGrantCannotEscalateAndExpiresWhenItsParentsPermissionsChange() throws Exception {
+        Account owner = account();
+        Account delegate = account();
+        Account child = account();
+        Account outsider = account();
+        String uid = uuid();
+        Upload upload = encrypt(owner, uid, 1, "", MESSAGE, null, owner);
+        send(FILES, owner, upload).andExpect(status().isOk());
+        share(uid, owner, grantV2(owner, delegate, upload, null, new Permissions(false, true, false)))
+                .andExpect(status().isNoContent());
+        share(uid, delegate, grantV2(delegate, child, upload, delegate.username, Permissions.DOWNLOAD_ONLY))
+                .andExpect(status().isForbidden());
+        share(uid, delegate, grantV2(delegate, child, upload, delegate.username, new Permissions(false, true, false)))
+                .andExpect(status().isForbidden());
+        share(uid, delegate, grantV2(delegate, child, upload, delegate.username, new Permissions(false, false, true)))
+                .andExpect(status().isForbidden());
+        Envelope delegated = grantV2(delegate, child, upload, delegate.username, new Permissions(false, false, false));
+        share(uid, delegate, delegated).andExpect(status().isNoContent());
+        share(uid, child, grantV2(child, outsider, upload, child.username, new Permissions(false, false, false)))
+                .andExpect(status().isForbidden());
+        mvc.perform(auth(get(FILE + "/share-details", uid), delegate)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].username").value(child.username))
+                .andExpect(jsonPath("$[0].delegatedBy").value(delegate.username));
+        mvc.perform(auth(get(FILE + "/content", uid), child)).andExpect(status().isForbidden());
+        deleteAs(uid, child, upload).andExpect(status().isForbidden());
+
+        Upload next = encrypt(owner, uid, 2, upload.digest, MESSAGE, null, owner);
+        Envelope nextGrant = grantV2(owner, delegate, next, null, Permissions.DOWNLOAD_ONLY);
+        Upload changed = withGrants(next, delegate.username, next.descriptor.envelopes().get(0), nextGrant);
+        send(FILES + "/" + uid + "/rotate", owner, changed).andExpect(status().isOk());
+        mvc.perform(auth(get(FILE, uid), child)).andExpect(status().isForbidden());
+        mvc.perform(auth(get(FILE + "/content", uid).param("version", "1"), delegate))
+                .andExpect(status().isConflict());
+        mvc.perform(auth(get(FILE + "/content", uid), delegate)).andExpect(status().isOk())
+                .andExpect(content().bytes(changed.content));
+        share(uid, delegate, delegated).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void revokingADelegateRequiresDroppingItsChildrenAndPreservingSurvivingPermissions() throws Exception {
+        Account owner = account();
+        Account removed = account();
+        Account child = account();
+        Account remaining = account();
+        String uid = uuid();
+        Upload upload = encrypt(owner, uid, 1, "", MESSAGE, null, owner);
+        send(FILES, owner, upload).andExpect(status().isOk());
+        share(uid, owner, grantV2(owner, removed, upload, null, new Permissions(true, true, false)))
+                .andExpect(status().isNoContent());
+        share(uid, removed, grantV2(removed, child, upload, removed.username, Permissions.DOWNLOAD_ONLY))
+                .andExpect(status().isNoContent());
+        mvc.perform(auth(get(FILE, uid), child)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.envelope.issuer").value(removed.username))
+                .andExpect(jsonPath("$.grantParent.username").value(removed.username));
+        mvc.perform(auth(get(FILE + "/content", uid), child)).andExpect(status().isOk());
+        Permissions remainingPermissions = new Permissions(false, false, true);
+        share(uid, owner, grantV2(owner, remaining, upload, null, remainingPermissions))
+                .andExpect(status().isNoContent());
+
+        Upload next = encrypt(owner, uid, 2, upload.digest, MESSAGE, removed.username, owner, remaining);
+        String rotate = FILES + "/" + uid + "/rotate";
+        send(rotate, owner, next).andExpect(status().isConflict());
+        Upload valid = withGrants(next, null, next.descriptor.envelopes().get(0),
+                grantV2(owner, remaining, next, null, remainingPermissions));
+        send(rotate, owner, valid).andExpect(status().isOk());
+        mvc.perform(auth(get(FILE, uid), child)).andExpect(status().isForbidden());
+        mvc.perform(auth(get(FILE + "/content", uid), remaining)).andExpect(status().isForbidden());
+        deleteAs(uid, remaining, valid).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void unrelatedRevocationPreservesDelegatedAccessAndItsParent() throws Exception {
+        Account owner = account();
+        Account parent = account();
+        Account child = account();
+        Account removed = account();
+        String uid = uuid();
+        Upload upload = encrypt(owner, uid, 1, "", MESSAGE, null, owner);
+        Permissions parentPermissions = new Permissions(true, true, false);
+        send(FILES, owner, upload).andExpect(status().isOk());
+        share(uid, owner, grantV2(owner, parent, upload, null, parentPermissions))
+                .andExpect(status().isNoContent());
+        share(uid, parent, grantV2(parent, child, upload, parent.username, Permissions.DOWNLOAD_ONLY))
+                .andExpect(status().isNoContent());
+        share(uid, owner, grant(owner, removed, upload.descriptor.manifest(), upload.digest))
+                .andExpect(status().isNoContent());
+
+        Upload next = encrypt(owner, uid, 2, upload.digest, MESSAGE, removed.username, owner);
+        Envelope parentGrant = grantV2(owner, parent, next, null, parentPermissions);
+        Envelope promoted = grantV2(owner, child, next, null, Permissions.DOWNLOAD_ONLY);
+        String rotate = FILES + "/" + uid + "/rotate";
+        send(rotate, owner, withGrants(next, null, next.descriptor.envelopes().get(0), parentGrant, promoted))
+                .andExpect(status().isConflict());
+        Envelope childGrant = grantV2(owner, child, next, parent.username, Permissions.DOWNLOAD_ONLY);
+        send(rotate, owner, withGrants(next, null, next.descriptor.envelopes().get(0), parentGrant, childGrant))
+                .andExpect(status().isOk());
+        mvc.perform(auth(get(FILE, uid), child)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.envelope.issuer").value(owner.username))
+                .andExpect(jsonPath("$.envelope.delegatedBy").value(parent.username))
+                .andExpect(jsonPath("$.grantParent.username").value(parent.username));
+        mvc.perform(auth(get(FILE + "/content", uid), child)).andExpect(status().isOk())
+                .andExpect(content().bytes(next.content));
+        mvc.perform(auth(get(FILE, uid), removed)).andExpect(status().isForbidden());
+    }
+
+    @Test
     void aLostWitnessResponseLeavesAReadableVersionAndAllowsAnIdenticalRetry() throws Exception {
         Account owner = account();
         Upload upload = encrypt(owner, uuid(), 1, "", MESSAGE, null, owner);
@@ -351,6 +492,31 @@ class ClientEncryptedFileIntegrationTest {
         String signature = sign(owner.signer, fields("CloudVault E2EE grant v1", manifest.fileUid(),
                 manifest.version(), digest, recipient.username, enc, ciphertext));
         return new Envelope(recipient.username, enc, ciphertext, signature);
+    }
+
+    private Envelope grantV2(Account issuer, Account recipient, Upload upload, String delegatedBy,
+                             Permissions permissions) throws Exception {
+        Manifest manifest = upload.descriptor.manifest();
+        String enc = base64(random(32));
+        String ciphertext = base64(random(48));
+        String signature = sign(issuer.signer, fields("CloudVault E2EE grant v2", manifest.fileUid(),
+                manifest.version(), upload.digest, recipient.username, enc, ciphertext, issuer.username, delegatedBy,
+                permissions.download(), permissions.reshare(), permissions.deleteForEveryone()));
+        return new Envelope(recipient.username, enc, ciphertext, signature, issuer.username, delegatedBy, permissions);
+    }
+
+    private Upload withGrants(Upload upload, String permissionChange, Envelope... grants) {
+        Descriptor source = upload.descriptor;
+        return new Upload(new Descriptor(source.manifest(), source.signature(), List.of(grants),
+                source.revokedUsername(), permissionChange), upload.digest, upload.chunks, upload.content);
+    }
+
+    private ResultActions deleteAs(String uid, Account actor, Upload upload) throws Exception {
+        int version = upload.descriptor.manifest().version();
+        Deletion deletion = new Deletion(version, upload.digest,
+                sign(actor.signer, fields("CloudVault E2EE delete v1", uid, version, upload.digest)));
+        return mvc.perform(auth(delete(FILE, uid), actor).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(deletion)));
     }
 
     private byte[] fields(Object... values) throws Exception {

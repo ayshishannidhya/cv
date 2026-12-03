@@ -80,7 +80,7 @@ export default function RegisterPage() {
       return;
     }
 
-    // Legacy Spring Boot Backend Registration (when Supabase is not configured)
+    // Spring-backed browser registration when Supabase is not configured.
     try {
       setStatus('Creating your encrypted account...');
       const response = await authAPI.register({
@@ -89,8 +89,8 @@ export default function RegisterPage() {
         password,
       });
 
-      const { token, username: uname, userId } = response.data;
-      const keyVaultError = await login(token, { username: uname, userId }, password);
+      const { username: uname, userId } = response.data;
+      const keyVaultError = await login(null, { username: uname, userId }, password);
       if (keyVaultError) toast.error(keyVaultError);
       navigate('/');
     } catch (err) {

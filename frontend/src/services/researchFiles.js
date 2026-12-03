@@ -14,7 +14,9 @@ import {
   verifyKeyPin,
 } from '../crypto/clientCrypto';
 import { verifyEnrollment } from '../crypto/keyTransparency';
+import { exportRecoveryBackup, restoreRecoveryBackup } from '../crypto/identity';
 import { restoreLocalSession } from './localSession';
+import { defaultRecipientPermissions } from '../utils/filePermissions';
 
 const witnessOrigin = import.meta.env.VITE_CLOUDVAULT_WITNESS_URL;
 const fileUidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -72,6 +74,12 @@ function activeIdentity() {
   return identity;
 }
 
+function signedInUsername() {
+  const username = restoreLocalSession()?.user?.username;
+  if (!username) throw new Error('Sign in to your CloudVault account first.');
+  return username;
+}
+
 function requireCurrentIdentity(identity) {
   if (activeIdentity() !== identity) {
     throw new Error('Your session changed. Try the operation again after signing in.');
@@ -85,7 +93,7 @@ function putVersion(api, path, { ciphertext, descriptor }) {
   return api.post(path, data);
 }
 
-function asWorkspaceFile({ manifest, createdAt, updatedAt, sharedWithMe, shareCount }) {
+function asWorkspaceFile({ manifest, createdAt, updatedAt, sharedWithMe, shareCount, permissions }) {
   return {
     fileId: manifest.fileUid,
     originalFilename: manifest.originalName,
@@ -96,6 +104,7 @@ function asWorkspaceFile({ manifest, createdAt, updatedAt, sharedWithMe, shareCo
     owner: !sharedWithMe,
     ownerUsername: manifest.owner,
     sharedCount: shareCount,
+    permissions,
     integrityStatus: 'CLIENT_ENCRYPTED',
     clientEncrypted: true,
   };
@@ -108,7 +117,7 @@ function requireHead(head, descriptor, digest) {
   }
 }
 
-export function createResearchFiles(api) {
+export function createResearchFiles(api, verifyPassword) {
   async function checkedKeys(username) {
     const expected = await witnessGet('/keys/' + encodedUser(username));
     if (!expected) {
@@ -168,7 +177,7 @@ export function createResearchFiles(api) {
       params: { version: descriptor.manifest.version },
     });
     if (!(ciphertext instanceof Blob)) throw new Error('The server did not return ciphertext.');
-    const { plaintext, fileKey } = await decryptVersion(ciphertext, descriptor, identity, ownerKeys, head);
+    const { plaintext, fileKey } = await decryptVersion(ciphertext, descriptor, identity, ownerKeys, head, checkedKeys);
     fileKey.fill(0);
     requireHead(await witnessGet('/heads/' + fileId), descriptor, digest);
     requireCurrentIdentity(identity);
@@ -187,15 +196,63 @@ export function createResearchFiles(api) {
   }
 
   async function users(path) {
-    const { data } = await api.get(path + '/shares');
-    if (!Array.isArray(data) || data.some((username) => typeof username !== 'string')) {
+    const { data } = await api.get(path + '/share-details');
+    if (!Array.isArray(data) || data.some((recipient) => typeof recipient?.username !== 'string')) {
       throw new Error('The server returned an invalid access list.');
     }
     return data;
   }
 
+  async function rotateAccess(fileId, username, permissions) {
+    const identity = activeIdentity();
+    const { path, plaintext, descriptor, digest } = await fetchPlaintext(fileId, identity);
+    const { manifest } = descriptor;
+    if (manifest.owner !== identity.username) throw new Error('Only the owner can change existing access.');
+    const recipients = await users(path);
+    if (!recipients.some((user) => user.username === username)) {
+      throw new Error('This recipient no longer has access.');
+    }
+    const survivors = recipients.filter((user) => user.delegatedBy !== username
+      && (user.username !== username || permissions));
+    const recipientKeys = await Promise.all([
+      checkedKeys(identity.username),
+      ...survivors.map(async (user) => ({
+        ...await checkedKeys(user.username),
+        grantOptions: {
+          permissions: user.username === username ? permissions : user.permissions ?? defaultRecipientPermissions,
+          delegatedBy: user.delegatedBy ?? null,
+        },
+      })),
+    ]);
+    const next = await encryptVersion(plaintext, identity, {
+      fileUid: fileId,
+      version: manifest.version + 1,
+      previous: digest,
+      originalName: manifest.originalName,
+      contentType: manifest.contentType,
+    }, recipientKeys);
+    next.fileKey.fill(0);
+    if (permissions) next.descriptor.permissionChangeUsername = username;
+    else next.descriptor.revokedUsername = username;
+    requireCurrentIdentity(identity);
+    await putVersion(api, path + '/rotate', next);
+    requireHead(await witnessGet('/heads/' + fileId), next.descriptor, next.digest);
+  }
+
   return {
     prepareIdentity,
+    exportKeyBackup() {
+      return exportRecoveryBackup(signedInUsername());
+    },
+    async restoreKeyBackup(backup, code, password) {
+      const username = signedInUsername();
+      if (backup?.username !== username) throw new Error('Choose a backup for the signed-in account.');
+      await verifyPassword(password);
+      const witnessed = await checkedKeys(username);
+      await restoreRecoveryBackup(username, password, backup, code, witnessed, () => {
+        if (signedInUsername() !== username) throw new Error('Your session changed during recovery.');
+      });
+    },
     async list() {
       const { data } = await api.get('/e2ee/files');
       if (!Array.isArray(data)) throw new Error('The server returned an invalid encrypted file list.');
@@ -226,7 +283,7 @@ export function createResearchFiles(api) {
     async downloadChunk(fileId, index) {
       const identity = activeIdentity();
       const { descriptor, ownerKeys, digest, head, chunk } = await fetchChunk(fileId, index);
-      const { fileKey } = await openEnvelope(descriptor, identity, ownerKeys, head);
+      const { fileKey } = await openEnvelope(descriptor, identity, ownerKeys, head, checkedKeys);
       let plaintext;
       try {
         plaintext = await decryptChunk(chunk.chunk, descriptor.manifest, index, fileKey, chunk.proof);
@@ -240,7 +297,8 @@ export function createResearchFiles(api) {
     async deleteFile(fileId) {
       const identity = activeIdentity();
       const { path, descriptor, digest } = await currentFile(fileId);
-      const deletion = await signDeletion(descriptor.manifest, digest, identity);
+      const deletion = await signDeletion(descriptor.manifest, digest, identity,
+        descriptor.permissions?.deleteForEveryone === true);
       const expected = await deletionDigest(fileId, deletion);
       requireCurrentIdentity(identity);
       await api.delete(path, { data: deletion });
@@ -250,14 +308,23 @@ export function createResearchFiles(api) {
         throw new Error('The CloudVault witness could not confirm the deletion.');
       }
     },
-    async shareFile(fileId, username) {
+    async shareFile(fileId, username, permissions = defaultRecipientPermissions) {
       const identity = activeIdentity();
       const [current, recipient] = await Promise.all([currentFile(fileId), checkedKeys(username)]);
       const { path, descriptor, ownerKeys, digest, head } = current;
-      const { fileKey } = await openEnvelope(descriptor, identity, ownerKeys, head);
+      const owner = descriptor.manifest.owner === identity.username;
+      if (!owner && descriptor.permissions?.reshare !== true) throw new Error('Your access does not allow resharing.');
+      const { fileKey } = await openEnvelope(descriptor, identity, ownerKeys, head, checkedKeys);
       let grant;
       try {
-        grant = await grantEnvelope(descriptor.manifest, digest, fileKey, identity, recipient);
+        grant = await grantEnvelope(descriptor.manifest, digest, fileKey, identity, recipient, {
+          delegatedBy: owner ? null : identity.username,
+          permissions: owner ? permissions : {
+            download: permissions.download && descriptor.permissions.download,
+            reshare: false,
+            deleteForEveryone: false,
+          },
+        });
       } finally {
         fileKey.fill(0);
       }
@@ -265,30 +332,14 @@ export function createResearchFiles(api) {
       await api.post(path + '/shares', grant);
     },
     async revokeAccess(fileId, username) {
-      const identity = activeIdentity();
-      const { path, plaintext, descriptor, digest } = await fetchPlaintext(fileId, identity);
-      const { manifest } = descriptor;
-      if (manifest.owner !== identity.username) throw new Error('Only the owner can revoke access.');
-      const recipients = await users(path);
-      if (!recipients.includes(username)) throw new Error('This recipient no longer has access.');
-      const usernames = [identity.username, ...recipients.filter((user) => user !== username)];
-      const recipientKeys = await Promise.all(usernames.map(checkedKeys));
-      const next = await encryptVersion(plaintext, identity, {
-        fileUid: fileId,
-        version: manifest.version + 1,
-        previous: digest,
-        originalName: manifest.originalName,
-        contentType: manifest.contentType,
-      }, recipientKeys);
-      next.fileKey.fill(0);
-      next.descriptor.revokedUsername = username;
-      requireCurrentIdentity(identity);
-      await putVersion(api, path + '/rotate', next);
-      requireHead(await witnessGet('/heads/' + fileId), next.descriptor, next.digest);
+      await rotateAccess(fileId, username);
+    },
+    async updatePermissions(fileId, username, permissions) {
+      await rotateAccess(fileId, username, permissions);
     },
     async getSharedUsers(fileId) {
-      const { path } = await currentFile(fileId);
-      return { data: (await users(path)).map((username) => ({ username })) };
+      const { path, descriptor } = await currentFile(fileId);
+      return { data: await users(path), permissions: descriptor.permissions };
     },
   };
 }

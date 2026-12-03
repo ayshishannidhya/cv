@@ -1,6 +1,7 @@
 package com.cloudsecurity.e2ee;
 
 import com.cloudsecurity.e2ee.EncryptedFileProtocol.Envelope;
+import com.cloudsecurity.e2ee.EncryptedFileProtocol.Permissions;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -34,6 +35,18 @@ public class ClientEncryptedGrant {
     @Column(nullable = false, length = 86)
     String signature;
 
+    @Column(length = 50)
+    String issuer;
+
+    @Column(length = 50)
+    String delegatedBy;
+
+    Boolean allowDownload;
+
+    Boolean allowReshare;
+
+    Boolean allowDeleteForEveryone;
+
     protected ClientEncryptedGrant() {}
 
     ClientEncryptedGrant(String fileUid, String digest, Envelope envelope) {
@@ -44,6 +57,13 @@ public class ClientEncryptedGrant {
         this.enc = envelope.enc();
         this.ciphertext = envelope.ciphertext();
         this.signature = envelope.signature();
+        this.issuer = envelope.issuer();
+        this.delegatedBy = envelope.delegatedBy();
+        if (envelope.permissions() != null) {
+            this.allowDownload = envelope.permissions().download();
+            this.allowReshare = envelope.permissions().reshare();
+            this.allowDeleteForEveryone = envelope.permissions().deleteForEveryone();
+        }
     }
 
     static String key(String digest, String username) {
@@ -51,6 +71,8 @@ public class ClientEncryptedGrant {
     }
 
     Envelope envelope() {
-        return new Envelope(username, enc, ciphertext, signature);
+        Permissions permissions = allowDownload == null && allowReshare == null && allowDeleteForEveryone == null
+                ? null : new Permissions(allowDownload, allowReshare, allowDeleteForEveryone);
+        return new Envelope(username, enc, ciphertext, signature, issuer, delegatedBy, permissions);
     }
 }

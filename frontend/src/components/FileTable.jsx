@@ -6,6 +6,7 @@ import {
   Share2, Trash2, MoreHorizontal, ArrowUpDown, Info
 } from 'lucide-react';
 import { formatFileSize } from '../utils/formatFileSize';
+import { canDeleteForEveryone, canDownload, canShare } from '../utils/filePermissions';
 
 function getFileTypeMeta(contentType = '', filename = '') {
   const lower = (contentType + ' ' + filename).toLowerCase();
@@ -164,9 +165,11 @@ export default function FileTable({
     }
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 180;
-    const estimatedHeight = file.owner ? 168 : 96;
+    const actionCount = 2 + Number(Boolean(onShare && canShare(file))) +
+      Number(Boolean(onDelete && canDeleteForEveryone(file)));
+    const estimatedHeight = 16 + actionCount * 38;
     const openUp = rect.bottom + estimatedHeight + 16 > window.innerHeight;
-    const top = openUp ? rect.top - estimatedHeight - 6 : rect.bottom + 6;
+    const top = Math.max(8, openUp ? rect.top - estimatedHeight - 6 : rect.bottom + 6);
     const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
     setOpenMenu({ file, top, left, openUp });
   };
@@ -321,8 +324,8 @@ export default function FileTable({
                             type="button"
                             className="btn-icon"
                             onClick={() => onDownload(file)}
-                            disabled={isDownloading}
-                            title="Download"
+                            disabled={isDownloading || !canDownload(file)}
+                            title={canDownload(file) ? 'Download' : 'Download disabled by owner'}
                           >
                             {isDownloading ? (
                               <div className="btn-spinner" />
@@ -330,12 +333,12 @@ export default function FileTable({
                               <Download size={15} strokeWidth={1.7} />
                             )}
                           </button>
-                          {file.owner && onShare && (
+                          {canShare(file) && onShare && (
                             <button
                               type="button"
                               className="btn-icon"
                               onClick={() => onShare(file)}
-                              title="Share & Manage Access"
+                              title={file.owner ? 'Share & Manage Access' : 'Reshare file'}
                             >
                               <Share2 size={15} strokeWidth={1.7} />
                             </button>
@@ -402,6 +405,7 @@ export default function FileTable({
               <button
                 type="button"
                 className="dropdown-item"
+                disabled={!canDownload(openMenu.file)}
                 onClick={() => {
                   const target = openMenu.file;
                   setOpenMenu(null);
@@ -410,7 +414,7 @@ export default function FileTable({
               >
                 <Download size={14} strokeWidth={1.5} /> Download
               </button>
-              {openMenu.file.owner && onShare && (
+              {canShare(openMenu.file) && onShare && (
                 <button
                   type="button"
                   className="dropdown-item"
@@ -420,10 +424,10 @@ export default function FileTable({
                     onShare(target);
                   }}
                 >
-                  <Share2 size={14} strokeWidth={1.5} /> Manage access
+                  <Share2 size={14} strokeWidth={1.5} /> {openMenu.file.owner ? 'Manage access' : 'Reshare file'}
                 </button>
               )}
-              {openMenu.file.owner && onDelete && (
+              {canDeleteForEveryone(openMenu.file) && onDelete && (
                 <button
                   type="button"
                   className="dropdown-item danger"
@@ -433,7 +437,7 @@ export default function FileTable({
                     onDelete(target);
                   }}
                 >
-                  <Trash2 size={14} strokeWidth={1.5} /> Delete file
+                  <Trash2 size={14} strokeWidth={1.5} /> {openMenu.file.clientEncrypted ? 'Delete for everyone' : 'Delete file'}
                 </button>
               )}
             </motion.div>
