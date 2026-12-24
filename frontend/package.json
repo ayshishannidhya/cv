@@ -15,7 +15,7 @@
     "@hpke/core": "1.10.1",
     "@noble/hashes": "2.4.0",
     "@supabase/supabase-js": "^2.120.0",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "framer-motion": "^11.18.0",
     "lucide-react": "^0.469.0",
     "react": "^19.2.8",
